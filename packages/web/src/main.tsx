@@ -1,3 +1,4 @@
+import { ChatWidthContext, readChatWidth, useChatWidth, writeChatWidth } from "./chat-width";
 import { createPortal } from "react-dom";
 import { ImagePreviewContext, type ImageSelection } from "./image-preview";
 import { Launcher, LauncherDestination, SearchGlyph, CloseGlyph, type LauncherAction } from "./launcher";
@@ -56,7 +57,6 @@ import { NewAgentKeys, NewAgentWelcome } from "./new-agent";
 import { SignOut } from "./sign-out";
 import { DeviceSettings } from "./device-settings";
 import { readChatMemory, recentChats, writeChatMemory, type ChatMemory } from "./chat-memory";
-import { readChatWidth, writeChatWidth } from "./chat-width";
 import { FindBar, FindGlyph, findPattern, revealMatch, useFindHighlights, type FindState } from "./find-in-chat";
 import { pageAround, shownIndex, showPage, windowNewer, windowOlder, WINDOW_PAGE } from "./find-window";
 import "./fonts/fonts.css";
@@ -84,6 +84,7 @@ const AgentRow = memo(function AgentRow({ agent, host, depth, status, selected, 
 });
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 function App() {
+  const { width: chatWidth } = useChatWidth();
   const [token, setToken] = useState(localStorage.getItem("casm.token") ?? "");
   const [entry, setEntry] = useState("");
   const [launcher, setLauncher] = useState(false);
@@ -221,7 +222,6 @@ function App() {
   const rowNotes = useRef(new Map<string, string>()).current;
   const [sidebar, showSidebar] = useState(false);
   const [chatMemory, setChatMemory] = useState<ChatMemory>(() => readChatMemory(localStorage));
-  const [chatWidth, setChatWidth] = useState(() => readChatWidth(localStorage));
   const [viewportDebug, setViewportDebug] = useState(false);
   const [collapsed, setCollapsed] = useState<CollapsedProjects>(() => readCollapsed(localStorage));
   const toggleProject = (host: string, project: string) => {
@@ -1087,8 +1087,7 @@ function App() {
             {online ? fresh ? "Connected" : "Syncing…" : "Offline · reconnecting…"}
           </span>
           {viewportDebug && <ViewportDebug close={() => setViewportDebug(false)} />}
-          <DeviceSettings memory={chatMemory} change={(value) => { writeChatMemory(localStorage, value); setChatMemory(value); }}
-            chatWidth={chatWidth} changeChatWidth={(value) => { writeChatWidth(localStorage, value); setChatWidth(value); }} />
+          <DeviceSettings memory={chatMemory} change={(value) => { writeChatMemory(localStorage, value); setChatMemory(value); }} />
           <SignOut host={hosts.find((h) => !h.id)?.name ?? ""} signOut={() => {
             localStorage.removeItem("casm.token");
             void cache.current?.clear();
@@ -1747,4 +1746,14 @@ function Transcript({
     </div>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+function ChatWidthProvider() {
+  const [width, setWidth] = useState(() => readChatWidth(localStorage));
+  return <ChatWidthContext.Provider value={{ width, change(value) {
+    writeChatWidth(localStorage, value);
+    setWidth(value);
+  } }}>
+    <App />
+  </ChatWidthContext.Provider>;
+}
+
+createRoot(document.getElementById("root")!).render(<ChatWidthProvider />);
