@@ -25,7 +25,7 @@ import type {
   Usage,
 } from "@casm/protocol";
 import { outputTail } from "@casm/protocol";
-import type { StoredAgent, Store } from "./db.ts";
+import type { Pending as PendingRow, StoredAgent, Store } from "./db.ts";
 import type { PermissionAnswer, Provider, ProviderContext, ProviderEvent, ProviderSession } from "./providers/types.ts";
 import { AgentPrompt, type PromptVars } from "./agent-prompt.ts";
 import { admissionWindows, limitFromText, mergeWindows, retryAt, transientRateLimit, type LimitHit } from "./limits.ts";
@@ -92,6 +92,9 @@ type Live = {
   statusWaiters: Set<() => void>;
   // When each live item was first seen (and a tool finished), so upserts keep it.
   times: Map<string, Seen>;
+  // Streaming providers can emit the same partial reply many times.
+  recordedMessageAt?: number;
+  recordedReplyAt?: number;
   // Subagent items the provider reported since the server started, by id, kept
   // across turns: background ones finish while the agent is idle.
   subagents: Map<string, Tracked>;
@@ -229,8 +232,12 @@ export class AgentManager {
     return l.pending.size ? "waiting" : "running";
   }
 
-  withStatus(a: StoredAgent): Agent {
-    const pending = this.store.listPending(a.id);
+  listWithStatus(opts: Parameters<Store["listAgents"]>[0]): Agent[] {
+    const pending = this.store.pendingForList();
+    return this.store.listAgents(opts).map(a => this.withStatus(a, pending.get(a.id) ?? []));
+  }
+
+  withStatus(a: StoredAgent, pending: Pick<PendingRow, "reason" | "notBefore" | "note">[] = this.store.listPending(a.id)): Agent {
     const limit = pending.find((m) => m.reason === "limit" && m.notBefore);
     const times = pending.flatMap((m) => (m.notBefore ? [m.notBefore] : [])).sort();
     return {
@@ -365,6 +372,10 @@ export class AgentManager {
       : this.store.clearPending(id);
     if (messageId && !n) throw new RpcError(1001, "no such pending message");
     if (n) {
+      if (messageId) this.deferredChecks.delete(messageId);
+      else for (const [key, check] of this.deferredChecks) {
+        if (check.agentId === id) this.deferredChecks.delete(key);
+      }
       // The one it removed may have been holding the queue.
       this.runNext(id);
       this.changed(id);
@@ -377,6 +388,7 @@ export class AgentManager {
     const m = this.store.getPending(messageId);
     if (m?.agentId !== id) throw new RpcError(1001, "no such pending message (it may have been sent or cancelled already)");
     if (!text.trim() && !m.images?.length) throw new RpcError(-32602, "nothing to send");
+    this.deferredChecks.delete(messageId);
     this.store.editPending(messageId, text);
     this.changed(id);
   }
@@ -384,7 +396,8 @@ export class AgentManager {
   // "Retry now" for a message held back by a failure or a limit: one attempt
   // right away when the agent is idle, past any limit; while it is busy the
   // message just stops holding the queue and goes after the running turn.
-  retryPending(id: string, messageId: string) {
+  async retryPending(id: string, messageId: string) {
+    if (this.deferredChecks.has(messageId)) await this.checkBeforeResend(id, messageId);
     this.agent(id);
     const m = this.store.listPending(id).find((x) => x.id === messageId);
     if (!m) throw new RpcError(1001, "no such pending message (it may have been sent or cancelled already)");
@@ -397,7 +410,8 @@ export class AgentManager {
 
   // Sends a pending message right away, its images included: into the running
   // turn, or as a new turn when the agent is idle.
-  steerPending(id: string, messageId: string) {
+  async steerPending(id: string, messageId: string) {
+    if (this.deferredChecks.has(messageId)) await this.checkBeforeResend(id, messageId);
     this.agent(id);
     const m = this.store.listPending(id).find((x) => x.id === messageId);
     if (!m) throw new RpcError(1001, "no such pending message (it may have been sent or cancelled already)");
@@ -465,6 +479,15 @@ export class AgentManager {
     if (event.type === "item") {
       const now = new Date().toISOString();
       const item = timed(l.times.get(event.item.id), event.item, now);
+      if (item.kind === "user" || (item.kind === "assistant" && item.text.trim())) {
+        const at = Date.parse(item.at ?? now);
+        const reply = item.kind === "assistant";
+        if (at > (l.recordedMessageAt ?? 0) || (reply && at > (l.recordedReplyAt ?? 0))) {
+          this.store.recordMessage(id, at, reply);
+          l.recordedMessageAt = Math.max(l.recordedMessageAt ?? 0, at);
+          if (reply) l.recordedReplyAt = at;
+        }
+      }
       // Bounded: only the newest items can still be upserted.
       if (l.times.size >= 2000) l.times.delete(l.times.keys().next().value!);
       l.times.delete(item.id);
@@ -503,7 +526,7 @@ export class AgentManager {
   }
 
   private statusChanged(id: string) {
-    this.notify("agent.status", { agentId: id, status: this.status(id) });
+    this.notify("agent.status", { agentId: id, status: this.status(id), activity: this.store.messageActivity(id) });
     const l = this.live.get(id);
     if (!l) return;
     l.lastActive = Date.now();
@@ -655,7 +678,6 @@ export class AgentManager {
       // Providers fail asynchronously (and silently) in a missing cwd; refuse up front.
       if (!statSync(a.cwd, { throwIfNoEntry: false })?.isDirectory())
         throw new RpcError(-32602, `the agent's folder does not exist on this host: ${a.cwd}`);
-      void this.commands(a.id).catch(() => {});
       const gen = ++l.generation;
       l.session = this.provider(a.provider).open({
         cwd: a.cwd,
@@ -975,12 +997,20 @@ export class AgentManager {
     p.resolve(answers);
   }
 
+  async modes(provider: ProviderId): Promise<Catalog["modes"] | null> {
+    const fixed = this.provider(provider).fixedModes;
+    if (fixed) return fixed;
+    return this.catalog(provider).then((c) => c.modes, () => null);
+  }
+
   catalog(provider: ProviderId, refresh = false): Promise<Catalog> {
     const cached = this.catalogs.get(provider);
     if (cached && !refresh && Date.now() - cached.at < CATALOG_TTL_MS) return cached.catalog;
     const catalog = this.provider(provider).catalog();
     this.catalogs.set(provider, { at: Date.now(), catalog });
-    catalog.catch(() => this.catalogs.delete(provider));
+    catalog.catch(() => {
+      if (this.catalogs.get(provider)?.catalog === catalog) this.catalogs.delete(provider);
+    });
     return catalog;
   }
 
@@ -1195,8 +1225,18 @@ export class AgentManager {
     const l = this.liveFor(id);
     if (!a || l.turnId || l.sending.size) return;
     if (a.archivedAt || this.closing.has(id)) return;
-    const m = this.store.listPending(id)[0];
+    const queue = this.store.listPending(id);
+    const m = queue[0];
     if (!m) return;
+    const check = this.deferredChecks.get(m.id);
+    if (check) {
+      // The periodic queue sweep never polls a held failure. Check just
+      // once when there is real work waiting. Read errors leave it held.
+      if (!check.attempted && queue.some(row => row.reason !== "failed" || row.notBefore)) {
+        void this.checkBeforeResend(id, m.id, true).catch(() => {});
+      }
+      return;
+    }
     // A failed one goes again only when it is due for an automatic retry.
     if (m.reason === "failed" && (!m.notBefore || !this.failedChecked)) return;
     if (m.notBefore && Date.parse(m.notBefore) > now) return;
@@ -1230,17 +1270,82 @@ export class AgentManager {
     this.changed(id);
   }
 
-  // At startup: a kept "failed" prompt the agent went on to answer anyway (its
-  // process outlived a server stop) is delivered; drop it.
-  // Failed ones are not retried until this has checked them.
+  // A held failure does not need a native reader until a retry or a queued
+  // send depends on it. Remember the session even across an agent restart.
+  private deferredChecks = new Map<string, {
+    agentId: string; sessionId: string; checking?: boolean; attempted?: boolean;
+  }>();
+
+  private answered(m: PendingRow, items: Item[]) {
+    const asked = items.findLastIndex(i => i.kind === "user" && i.text === m.text);
+    if (asked === -1) return false;
+    for (let i = asked + 1; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === "user") break;
+      if (item.kind !== "assistant" || !item.text.trim()) continue;
+      // Do not mistake an older, identical request for this failure.
+      if (Date.parse(item.at ?? "") < Date.parse(m.createdAt)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  private sameFailure(m: PendingRow) {
+    const now = this.store.getPending(m.id);
+    return now?.agentId === m.agentId && now.reason === "failed" && now.createdAt === m.createdAt
+      && now.text === m.text && now.notBefore === m.notBefore && now.attempts === m.attempts;
+  }
+
+  private async checkBeforeResend(id: string, messageId: string, background = false) {
+    const check = this.deferredChecks.get(messageId);
+    if (!check || check.agentId !== id) return;
+    if (check.checking) throw new RpcError(1003, "already checking this message");
+    const m = this.store.getPending(messageId);
+    if (!m || m.agentId !== id || m.reason !== "failed") return;
+    const a = this.agent(id);
+    const past = a.nativeSessionId === check.sessionId ? undefined
+      : this.store.pastSessions(id).find(s => s.nativeSessionId === check.sessionId);
+    check.attempted = check.checking = true;
+    let items: Item[];
+    try {
+      items = await this.sessionHistory(a, check.sessionId, past?.context);
+    } catch {
+      throw new RpcError(1003, "could not check the original session. Nothing sent. Retry when history is available or edit the pending message.");
+    } finally {
+      check.checking = false;
+    }
+    if (this.stopped || this.deferredChecks.get(messageId) !== check || !this.sameFailure(m) ||
+        this.agent(id).nativeSessionId !== a.nativeSessionId) {
+      throw new RpcError(1001, "message or session changed during retry check");
+    }
+    this.deferredChecks.delete(messageId);
+    if (!this.answered(m, items)) return;
+    this.store.removePending(messageId);
+    this.changed(id);
+    this.runNext(id);
+    if (!background) throw new RpcError(1001, "message already answered");
+  }
+
   async dropAnsweredFailed() {
     this.failedChecked = false;
     try {
+      const immediate: PendingRow[] = [];
       for (const m of this.store.listPending()) {
         if (m.reason !== "failed") continue;
-        const items = await this.currentHistory(m.agentId).then((h) => h.slice(-50), () => []);
-        const asked = items.findLastIndex((i) => i.kind === "user" && i.text === m.text);
-        if (asked >= 0 && items.slice(asked + 1).some((i) => i.kind === "assistant")) {
+        const a = this.store.getAgent(m.agentId);
+        if (!m.notBefore && a && a.provider === "codex") {
+          const past = this.store.pastSessions(a.id).find(s => s.endedAt >= m.createdAt);
+          const sessionId = past?.nativeSessionId ?? a.nativeSessionId;
+          if (sessionId) this.deferredChecks.set(m.id, { agentId: a.id, sessionId });
+          continue;
+        }
+        immediate.push(m);
+      }
+      // Register deferred checks before the first await. Scheduled retries
+      // retain their startup check and cannot run until it completes.
+      for (const m of immediate) {
+        const items = await this.currentHistory(m.agentId).then(h => h.slice(-50), () => []);
+        if (!this.stopped && this.sameFailure(m) && this.answered(m, items)) {
           this.store.removePending(m.id);
           this.changed(m.agentId);
         }
@@ -1251,7 +1356,7 @@ export class AgentManager {
     if (!this.stopped) this.runDuePending();
   }
 
-  // Called on a timer: sends due pending messages of idle agents.
+  // Called on a timer: send due pending messages of idle agents.
   runDuePending(now = Date.now()) {
     for (const agentId of new Set(this.store.listPending().map((m) => m.agentId))) {
       this.runNext(agentId, now);
@@ -1375,6 +1480,16 @@ export class AgentManager {
       });
     }
     if (a.nativeSessionId) all.push(...await this.sessionHistory(a, a.nativeSessionId));
+    // Backfill older rows only when a client already requested the history.
+    // Old replies are not fresh unread events on any other device.
+    if (!a.activity?.messageAt) {
+      let latest = 0;
+      for (const item of all) {
+        if (item.kind === "user" || (item.kind === "assistant" && item.text.trim()))
+          latest = Math.max(latest, Date.parse(item.at ?? "") || 0);
+      }
+      if (latest) this.store.recordMessage(id, latest, false);
+    }
     return all;
   }
 

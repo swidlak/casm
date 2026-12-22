@@ -377,6 +377,10 @@ test("send, wait, history and session id are wired through", async () => {
   assert.deepEqual(w, { status: "idle", timedOut: false, lastReply: "echo: hello", lastTurn: { outcome: "completed" } });
   const stored = await client.call("agent.get", { id: a.id });
   assert.match(stored.nativeSessionId!, /^native-/);
+  assert.ok(stored.activity && stored.activity.replyAt > 0);
+  assert.equal(stored.activity.messageAt, stored.activity.replyAt);
+  const listed = (await client.call("agent.list", { projectId: p.id })).agents.find(row => row.id === a.id);
+  assert.deepEqual(listed?.activity, stored.activity);
 
   fake.history.set(stored.nativeSessionId!, [{ kind: "user", id: "u", text: "hello" }]);
   const h = await client.call("agent.history", { id: a.id });
@@ -974,14 +978,14 @@ test("schedules message an agent or create one, and busy agents get pending mess
 });
 
 
-test("commands share cache by provider and cwd, warm on open, refresh, expire and retry failures", async (t) => {
+test("commands start on demand, share cache by provider and cwd, refresh, expire and retry failures", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "casm-commands-"));
   const p = await client.call("project.create", { path: root });
   const a = await client.call("agent.create", { projectId: p.id, provider: "claude" });
   const b = await client.call("agent.create", { projectId: p.id, provider: "claude" });
   const calls = () => fake.commandCalls.filter((cwd) => cwd === root).length;
   await client.call("agent.send", { id: a.id, text: "hello" });
-  assert.equal(calls(), 1); // Opening the session starts warming before any lookup.
+  assert.equal(calls(), 0); // Sending a prompt must not start a second process to list commands.
   await Promise.all([client.call("agent.commands", { id: a.id }), client.call("agent.commands", { id: b.id })]);
   assert.equal(calls(), 1);
   await client.call("agent.wait", { id: a.id });
