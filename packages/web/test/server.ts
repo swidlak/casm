@@ -187,6 +187,7 @@ for (let i = 0; i < 65; i++) {
   const createdAt = new Date(Date.UTC(2026, 0, 1) - i * 1000).toISOString();
   store.db.prepare("UPDATE agents SET created_at = ?, updated_at = ? WHERE id = ?").run(createdAt, createdAt, a.id);
   histories.set(`fake-history-${i}`, [...history]);
+  store.recordMessage(a.id, Date.parse(history.at(-1)!.at!), true);
   store.updateAgent(a.id, { nativeSessionId: `fake-history-${i}` });
 }
 const visualPath = `${home}/visual`;

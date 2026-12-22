@@ -18,6 +18,11 @@ for (const width of [1440, 375]) {
     const ids = new Map<string, string>();
     const statuses = new Map<string, Agent["status"]>();
     const dates = new Map<string, string>();
+    const activity = (id: string) => {
+      const item = tails.get(id);
+      const replyAt = item?.kind === "assistant" ? Date.parse(item.at!) : 0;
+      return { messageAt: Math.max(Date.parse(dates.get(id)!), replyAt), replyAt };
+    };
     let notify: (name: string, status: Agent["status"]) => void;
     let deliver: (name: string, item: Item) => void;
     await page.routeWebSocket("**", socket => {
@@ -31,17 +36,24 @@ for (const width of [1440, 375]) {
           for (const a of response.result.agents as Agent[]) {
             ids.set(a.name, a.id);
             if (!dates.has(a.id)) dates.set(a.id, new Date(Date.now() - 100_000 + Number(a.name.slice(-2)) * 1000).toISOString());
-            a.updatedAt = dates.get(a.id)!;
+            a.createdAt = a.updatedAt = dates.get(a.id)!;
+            a.activity = activity(a.id);
             a.status = statuses.get(a.id) ?? (a.name === "Agent 01" ? "waiting" : a.name === "Agent 02" ? "failed" : a.name === "Agent 03" ? "running" : "idle");
           }
         }
-        if (request?.method === "agent.history" && request.params.id && tails.has(request.params.id) && response.result) {
-          if (request.params.limit === 1) response.result.items = [tails.get(request.params.id)];
-          else response.result.items.push(tails.get(request.params.id));
+        if (request?.method === "agent.history" && request.params.id && response.result) {
+          const at = dates.get(request.params.id);
+          if (at) {
+            for (const item of response.result.items as Item[]) {
+              if (item.kind === "user" || item.kind === "assistant") item.at = at;
+            }
+          }
+          const latest = tails.get(request.params.id);
+          if (latest) response.result.items.push(latest);
         }
         socket.send(JSON.stringify(response));
       });
-      notify = (name, status) => { const agentId = ids.get(name)!; statuses.set(agentId, status); socket.send(JSON.stringify({ jsonrpc: "2.0", method: "agent.status", params: { agentId, status } })); };
+      notify = (name, status) => { const agentId = ids.get(name)!; statuses.set(agentId, status); socket.send(JSON.stringify({ jsonrpc: "2.0", method: "agent.status", params: { agentId, status, activity: activity(agentId) } })); };
       deliver = (name, item) => {
         const agentId = ids.get(name)!; tails.set(agentId, item);
         socket.send(JSON.stringify({ jsonrpc: "2.0", method: "agent.event", params: { agentId, event: { type: "item", item } } }));
@@ -51,11 +63,11 @@ for (const width of [1440, 375]) {
     const rows = page.locator("nav .agent");
     await expect(rows.first()).toContainText("Agent 03");
     await page.getByRole("button", { name: "This device", exact: true }).click();
-    await page.getByRole("checkbox", { name: /Recent activity first/ }).uncheck();
+    await page.getByRole("checkbox", { name: /Latest message first/ }).uncheck();
     await page.getByRole("button", { name: "Done", exact: true }).click();
     await expect(rows.first()).toContainText("Agent 00");
     await page.getByRole("button", { name: "This device", exact: true }).click();
-    await page.getByRole("checkbox", { name: /Recent activity first/ }).check();
+    await page.getByRole("checkbox", { name: /Latest message first/ }).check();
     await page.getByRole("button", { name: "Done", exact: true }).click();
     await expect(rows.first()).toContainText("Agent 03");
     await expect(rows.filter({ hasText: "Agent 01" }).locator(".dot")).toHaveClass(/waiting/);
@@ -114,7 +126,7 @@ for (const width of [1440, 375]) {
     if (width === 375) await openAgents(page);
     await rows.filter({ hasText: "Agent 03" }).click();
     await page.waitForTimeout(300);
-    // No event or status change arrives: the next startup must compare the latest item.
+    // No event arrives while offline. The next list contains the new reply time.
     tails.set(ids.get("Agent 00")!, { kind: "assistant", id: "offline-reply", text: "Completed while the app was closed.", at: new Date().toISOString() });
     await page.reload();
     if (width === 375) await openAgents(page);
@@ -127,10 +139,10 @@ for (const width of [1440, 375]) {
     if (test.info().project.use.hasTouch) {
       await scroller.dispatchEvent("touchmove"); await scroller.evaluate(el => el.scrollBy(0, -600));
     } else { await scroller.hover(); await page.mouse.wheel(0, -600); }
-    await expect(page.getByRole("button", { name: /Latest/ })).toBeVisible();
+    await expect(page.locator("main").getByRole("button", { name: /Latest/ })).toBeVisible();
     deliver!("Agent 00", { kind: "assistant", id: "new-while-reading-history", text: "A newer message while you read history.", at: new Date().toISOString() });
     await expect(rows.filter({ hasText: "Agent 00" }).locator(".dot")).toHaveClass(/unread/);
-    await page.getByRole("button", { name: /Latest/ }).click();
+    await page.locator("main").getByRole("button", { name: /Latest/ }).click();
     await expect(page.getByText("A newer message while you read history.", { exact: true })).toBeVisible();
     await expect(rows.filter({ hasText: "Agent 00" }).locator(".dot")).not.toHaveClass(/unread/);
   });

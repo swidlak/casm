@@ -19,7 +19,7 @@ for (const width of [1440, 375]) test(`new-agent screen welcomes, starts and set
   await expect(welcome.locator("code")).toHaveText(testHome);
   await expect(welcome.locator(".start-host")).toHaveText("Test host");
   await expect(main).not.toContainText("Start a conversation");
-  const message = page.getByLabel("Message");
+  const message = page.getByLabel("Message", { exact: true });
   await expect(message).toHaveAttribute("placeholder", "What should the agent do in Test project?");
 
   // The composer sits near the middle while the chat is empty.
@@ -55,6 +55,7 @@ for (const width of [1440, 375]) test(`new-agent screen welcomes, starts and set
   await expect(main.locator(".start-welcome")).toHaveCount(0);
   await expect(main.locator(".start-extras")).toHaveCount(0);
   await expect(message).toHaveAttribute("placeholder", "Message agent…");
+  await expect(main.getByText("echo: Hello from the start screen", { exact: true })).toBeVisible();
   const settled = (await composer.boundingBox())!;
   expect(settled.y + settled.height).toBeGreaterThan(height - 60);
 });

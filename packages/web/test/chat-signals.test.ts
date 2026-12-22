@@ -53,6 +53,26 @@ test("offline reply comparisons detect a message while technical items keep the 
   assert.equal(sampleSignal(after, agent, reply("b"), true).unread, false);
   assert.equal(liveSignal(after, agent, false).tail, after.tail);
 });
+test("lightweight activity keeps a reply unread across reloads without any history fetch", () => {
+  const snapshot = (messageAt: number, replyAt: number) => ({ ...agent, activity: { messageAt, replyAt } });
+  let state = observeSignal(undefined, snapshot(10, 10), false);
+  assert.equal(state.unread, false);
+  state = observeSignal(state, snapshot(12, 10), false);
+  assert.equal(state.messageAt, 12);
+  assert.equal(state.unread, false);
+  state = observeSignal(state, snapshot(14, 14), false);
+  assert.equal(state.unread, true);
+  state = observeSignal(state, snapshot(12, 10), false);
+  assert.equal(state.replyAt, 14);
+  assert.equal(state.messageAt, 14);
+  assert.equal(state.unread, true);
+  state = observeSignal(state, snapshot(14, 14), true);
+  assert.equal(state.unread, false);
+  assert.equal(observeSignal(state, snapshot(14, 14), false).unread, false);
+  assert.equal(observeSignal(state, agent, false).messageAt, 14);
+  const old = { ...state, replyAt: undefined };
+  assert.equal(observeSignal(old, snapshot(20, 20), false).unread, false);
+});
 test("migration preserves recency while discarding old generic activity markers", () => {
   const legacy = JSON.stringify({ '["host","a"]': { activity: 123, unread: true, status: "idle", updatedAt: agent.updatedAt, tail: "tool:fingerprint" } });
   const state = readSignals({ getItem: key => key === "casm.chat-signals" ? legacy : null })['["host","a"]'];

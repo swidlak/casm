@@ -1575,6 +1575,7 @@ export function claudeProvider(): Provider {
   };
   return {
     id: "claude",
+    fixedModes: MODES,
     open: (opts) => new ClaudeSession(opts, executable, windowsFor(opts.config)),
     catalog: () => fetchCatalog(executable),
     commands: (cwd, context) => fetchCommands(executable, cwd, context),
