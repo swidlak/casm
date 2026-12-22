@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { ImagePreviewContext, type ImageSelection } from "./image-preview";
 import { Launcher, LauncherDestination, SearchGlyph, CloseGlyph, type LauncherAction } from "./launcher";
-import { rememberAgent, readRecent, agentRecentKey } from "./launcher-search";
+import { rememberAgent } from "./launcher-search";
 import "./register-service-worker";
 import "./input-modality";
 import { ComposerPickers } from "./composer-pickers";
@@ -194,7 +194,6 @@ function App() {
   useEffect(() => {
     if (selection?.id) {
       rememberAgent(localStorage, selection.host, selection.id);
-      knownVisits[agentRecentKey(selection.host, selection.id)] = Date.now();
     }
   }, [selection?.host, selection?.id]);
   // The open file preview: from a file link (host of the open chat) or the /f/ route.
@@ -236,21 +235,18 @@ function App() {
   sidebarRef.current = sidebar;
   function isReading(host: string, id: string) {
     const view = selected.current;
+    // The host can have thousands of rows. Only the selected, foreground
+    // conversation can be read. Avoid a DOM query and layout for every row.
+    if (view?.host !== host || view.id !== id || sidebarRef.current ||
+        document.visibilityState !== "visible" || !document.hasFocus()) return false;
     const conversation = chats.get(key(host, id));
     const scroller = document.querySelector<HTMLElement>(".transcript [data-virtuoso-scroller]");
     const atEnd = !!scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
-    return atEnd && document.visibilityState === "visible" && document.hasFocus() && !sidebarRef.current
-      && view?.host === host && view?.id === id && !!conversation?.loaded
+    return atEnd && !!conversation?.loaded
       && conversation.atBottom !== false && !conversation.window;
   }
   const [signals, setSignals] = useState<ChatSignals>(() => readSignals(localStorage));
-  const knownVisits = useMemo(() => readRecent(localStorage), []);
-  const signalsRef = useRef(signals);
-  signalsRef.current = signals;
-  const tailReads = useRef(new Map<string, symbol>()).current;
-  const tailRuns = useRef(new Map<string, Rpc>()).current;
   const loadRequests = useRef(new Map<string, symbol>()).current;
-  const tailChecked = useRef(new Map<string, number>()).current;
   const [pageVisible, setPageVisible] = useState(document.visibilityState === "visible" && document.hasFocus());
   useEffect(() => {
     const changed = () => setPageVisible(document.visibilityState === "visible" && document.hasFocus());
@@ -283,18 +279,16 @@ function App() {
   chooseRef.current = choose;
   const chooseAgent = useCallback((s: Selection) => chooseRef.current!(s), []);
   const [appearance, setAppearance] = useState(() => readChatAppearance(localStorage));
-  const appearanceRef = useRef(appearance);
-  appearanceRef.current = appearance;
   const [defaultProvider, setDefaultProvider] = useState<ProviderId>(() => readNewChatProvider(localStorage));
   const [provider, setProvider] = useState<ProviderId>(defaultProvider);
   const [model, setModel] = useState("");
   const [mode, setMode] = useState("");
   const [effort, setEffort] = useState("");
   const [catalog, setCatalog] = useState<Catalog>({ models: [], modes: [] });
-  // Model names for the sidebar, per "<host>\n<provider>" of the agents listed;
-  // the server caches catalogs, so this is one request per pair and connection.
+  // A row can reuse a catalog already requested by the composer. Enumerating
+  // providers for the sidebar would start their CLIs just to resolve labels.
   const [rowModels, setRowModels] = useState<Record<string, ModelInfo[]>>({});
-  const rowModelsAsked = useRef(new Set<string>());
+  const [composerKey, setComposerKey] = useState("");
   // Only creating a new agent waits for the server; sends to existing agents
   // show at once and reconcile by message id.
   const [creating, setCreating] = useState(false);
@@ -354,7 +348,6 @@ function App() {
       const a = h?.agents.find(a => a.id === id);
       if (h && a) {
         const marker = signalKey(h.serverId ?? h.id, id);
-        tailReads.delete(marker);
         const reading = isReading(host, id);
         setSignals(old => ({ ...old, [marker]: sampleSignal(old[marker], a, c.items.findLast(item => item.kind === "assistant" && !!item.text.trim()), reading) }));
       }
@@ -387,43 +380,8 @@ function App() {
     if (h?.latencyMs === undefined || (h.latencyMs > SLOW_HOST_MS) === (ms > SLOW_HOST_MS)) return hs;
     return hs.map((x) => (x === h ? { ...x, latencyMs: ms } : x));
   })), []);
-  async function sampleTail(h: Host, a: Agent, r: Rpc, force = false) {
-    if (!appearanceRef.current.unreadIndicators) return;
-    if (a.archivedAt || a.status === "running" || a.status === "waiting") return;
-    const selectedChat = selected.current;
-    if (selectedChat?.host === h.id && selectedChat.id === a.id) return;
-    const id = signalKey(h.serverId ?? h.id, a.id);
-    if (!force && (tailReads.has(id) || Date.now() - (tailChecked.get(id) ?? 0) < 30_000)) return;
-    const request = Symbol(); tailReads.set(id, request);
-    try {
-      let before: number | undefined;
-      let reply: Item | undefined;
-      do {
-        const result = await r.call("agent.history", { id: a.id, limit: 40, ...(before !== undefined ? { before } : {}) }, h.id);
-        if (rpc.current !== r || tailReads.get(id) !== request) return;
-        reply = result.items.findLast(item => item.kind === "assistant" && !!item.text.trim());
-        if (reply || result.start === 0 || result.start === before) break;
-        before = result.start;
-      } while (r.open);
-      tailChecked.set(id, Date.now());
-      const reading = isReading(h.id, a.id);
-      setSignals(old => ({ ...old, [id]: sampleSignal(old[id], a, reply, reading) }));
-    } catch { /* Offline or inaccessible history never clears an unread marker. */ }
-    finally { if (tailReads.get(id) === request) tailReads.delete(id); }
-  }
-  async function sampleHost(h: Host, r: Rpc) {
-    if (!appearanceRef.current.unreadIndicators) return;
-    const owner = h.serverId ?? h.id;
-    if (tailRuns.get(owner) === r) return;
-    tailRuns.set(owner, r);
-    try {
-      const agents = h.agents.filter(a => !a.archivedAt && a.nativeSessionId && a.status === "idle" && (signalsRef.current[signalKey(h.serverId ?? h.id, a.id)]?.tail !== undefined || knownVisits[agentRecentKey(h.id, a.id)] !== undefined));
-      for (const a of agents) {
-        if (rpc.current !== r || !r.open || document.visibilityState !== "visible") break;
-        await sampleTail(h, a, r);
-      }
-    } finally { if (tailRuns.get(owner) === r) tailRuns.delete(owner); }
-  }
+  // Listing a host must never open transcripts. In particular, even a small
+  // history page can start a separate provider process.
   async function refresh() {
     const r = rpc.current!;
     const generation = ++refreshes.current;
@@ -446,16 +404,11 @@ function App() {
       }
       if (generation !== refreshes.current || rpc.current !== r) return;
       setHosts(hs => hs.some(x => x.id === h.id) ? hs.map(x => x.id === h.id ? next : x) : [...hs, next]);
-      // Give the selected transcript priority over sidebar history sampling.
+      // Reconnect only the selected chat on this host. A project list change
+      // does not invalidate a live subscription or its transcript.
       const s = selected.current;
-      if (!next.error && s?.id && s.host === h.id) await load(s.host, s.id, true);
-      const sample = () => {
-        if (generation !== refreshes.current || rpc.current !== r || !r.open || document.visibilityState !== "visible") return;
-        const s = selected.current;
-        if (s?.id && chat(key(s.host, s.id)).loading) { setTimeout(sample, 1000); return; }
-        void sampleHost(next, r);
-      };
-      if (!next.error) setTimeout(sample, 1500);
+      if (!next.error && s?.id && s.host === h.id && !chat(key(s.host, s.id)).loaded)
+        await load(s.host, s.id, true);
     };
     const localReady = fill(local);
     void peers.then(async result => {
@@ -464,9 +417,8 @@ function App() {
       setHosts(hs => hs.filter(h => !h.id || list.some(p => p.id === h.id)));
       await Promise.all(list.map(fill));
     }).catch(failed);
-    const s = selected.current;
     try {
-      await Promise.all([localReady, s?.id ? load(s.host, s.id, true) : undefined]);
+      await localReady;
     } finally {
       // An unavailable peer reports its own error; the local connection is ready.
       if (generation === refreshes.current && rpc.current === r && r.open) setFresh(true);
@@ -509,7 +461,6 @@ function App() {
           if (a && p.event.type === "item" && (p.event.item.kind === "assistant" || p.event.item.kind === "user")) {
             const h = hostsRef.current.find(h => h.id === host)!;
             const id = signalKey(h.serverId ?? host, a.id);
-            tailReads.delete(id);
             const reading = isReading(host, a.id);
             setSignals(old => ({ ...old, [id]: liveSignal(old[id], a, reading, Date.now(), p.event.item) }));
           }
@@ -529,7 +480,7 @@ function App() {
               const id = signalKey(h.serverId ?? h.id, a.id);
               const reading = isReading(host, a.id);
               setSignals(old => {
-                const value = observeSignal(old[id], { ...a, status: p.status }, reading);
+                const value = observeSignal(old[id], { ...a, status: p.status, activity: p.activity ?? a.activity }, reading);
                 return value === old[id] ? old : { ...old, [id]: value };
               });
             }
@@ -555,19 +506,11 @@ function App() {
                             p.agent,
                           ]
                         : h.agents.map((a) =>
-                            a.id === p.agentId ? { ...a, status: p.status } : a,
+                            a.id === p.agentId ? { ...a, status: p.status, activity: p.activity ?? a.activity } : a,
                           ),
                   },
             ),
           );
-          if (n.method === "agent.status" && p.status === "idle") {
-            const h = hostsRef.current.find(h => h.id === host);
-            const a = h?.agents.find(a => a.id === p.agentId);
-            if (h && a) {
-              tailChecked.delete(signalKey(h.serverId ?? h.id, a.id));
-              void sampleTail(h, { ...a, status: "idle" }, r, true);
-            }
-          }
           const s = selected.current;
           if (s?.id && s.host === host && (p.agentId ?? p.agent?.id) === s.id)
             void refreshPending(host, s.id, r).catch(() => {});
@@ -610,7 +553,10 @@ function App() {
       resumed = Date.now();
       void r.check(timing.resume).then(ok => {
         const s = selected.current;
-        if (ok && rpc.current === r && s?.id) void load(s.host, s.id, true).catch(failed);
+        // A successful heartbeat leaves subscriptions intact. A dead socket
+        // clears loaded and the reconnect path fetches just the selected chat.
+        if (ok && rpc.current === r && s?.id && !chat(key(s.host, s.id)).loaded)
+          void load(s.host, s.id, true).catch(failed);
       });
     };
     const visible = () => {
@@ -826,6 +772,9 @@ function App() {
     // failed first send to an agent created a moment ago).
     if (selection?.id && online)
       load(selection.host, selection.id!).catch(failed);
+  }, [ckey, online]);
+  useEffect(() => {
+    setComposerKey(ckey);
     if (agent) {
       setProvider(agent.provider);
       setModel(agent.config.model ?? "");
@@ -836,45 +785,46 @@ function App() {
       setProvider(defaultProvider);
       setModel(""); setMode(""); setEffort("");
     }
-  }, [ckey, online, defaultProvider]);
+  }, [ckey, online, defaultProvider, agent?.provider]);
   useEffect(() => {
-    if (!selection || !online) return;
+    if (!online) { setRowModels({}); return; }
+    // Before the new selection's layout has settled, provider still belongs
+    // to the old chat. Do not warm the wrong provider on navigation.
+    if (!selection || composerKey !== ckey || (selection.id && agent?.provider !== provider)) return;
+    const host = selection.host;
     let active = true;
-    setCatalog({ models: [], modes: [] });
-    void rpc
-      .current!.call("provider.catalog", { provider }, selection.host)
-      .then((v) => {
-        if (active) {
-          setCatalog(v);
-          if (!selection.id) {
-            setModel(v.defaults?.model ?? "");
-            setEffort(v.defaults?.effort ?? "");
-            setMode(v.defaults?.mode ?? "");
-          }
+    let pending = false;
+    const fetchCatalog = async (initial: boolean) => {
+      if (pending || (!initial && document.visibilityState === "hidden")) return;
+      pending = true;
+      try {
+        const v = await rpc.current!.call("provider.catalog", { provider }, host);
+        if (!active) return;
+        setCatalog(v);
+        setRowModels(m => ({ ...m, [host + "\n" + provider]: v.models }));
+        if (initial && !selection.id) {
+          setModel(v.defaults?.model ?? "");
+          setEffort(v.defaults?.effort ?? "");
+          setMode(v.defaults?.mode ?? "");
         }
-      })
-      .catch(() => {});
+      } catch { /* Keep any last good catalog and draft choices. */ }
+      finally { pending = false; }
+    };
+    setCatalog({ models: [], modes: [] });
+    void fetchCatalog(true);
+    // Only the new-chat picker needs a foreground refresh. An existing chat
+    // or an idle browser tab must not run a provider on a timer.
+    const refresh = () => void fetchCatalog(false);
+    if (!selection.id) {
+      window.addEventListener("focus", refresh);
+      document.addEventListener("visibilitychange", refresh);
+    }
     return () => {
       active = false;
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
     };
-  }, [provider, selection?.host, online, ckey]);
-  useEffect(() => {
-    if (!online) {
-      rowModelsAsked.current.clear();
-      return;
-    }
-    for (const h of hosts) {
-      if (h.error) continue;
-      for (const p of new Set(h.agents.map((a) => a.provider))) {
-        const k = `${h.id}\n${p}`;
-        if (rowModelsAsked.current.has(k)) continue;
-        rowModelsAsked.current.add(k);
-        void rpc.current!.call("provider.catalog", { provider: p }, h.id)
-          .then((v) => setRowModels((m) => ({ ...m, [k]: v.models })))
-          .catch(() => rowModelsAsked.current.delete(k));
-      }
-    }
-  }, [hosts, online]);
+  }, [provider, selection?.host, online, ckey, composerKey, agent?.provider]);
   // A same-origin path from a notification click (the service worker posts it).
   function openPath(url: string) {
     const next = new URL(url, location.origin);
@@ -1034,7 +984,11 @@ function App() {
         await refreshPending(s.host, agentId).catch(() => {});
       }
       target.outbox = target.outbox?.filter((o) => o.id !== messageId);
-      await load(s.host, agentId);
+      // Live subscriptions already deliver the sent item and reply. A failed
+      // refresh must never restore a draft after a successful send.
+      if (!target.loaded && selected.current?.id === agentId && selected.current.host === s.host)
+        await load(s.host, agentId).catch(failed);
+      redraw();
     } catch (e) {
       target.inFlight?.delete(messageId);
       settle(undefined);

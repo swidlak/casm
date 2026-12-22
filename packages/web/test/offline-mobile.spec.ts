@@ -8,6 +8,23 @@ import { openAgents } from "./phone.ts";
 const server = () => Number(readFileSync(`${testHome}/web-pid`, "utf8"));
 const signal = (name: NodeJS.Signals) => process.kill(server(), name);
 
+// Drop traffic in both directions while the socket still looks open.
+// Hold reconnects until the test restores the link. This also works on Windows.
+async function interruptibleLink(page: import("@playwright/test").Page) {
+  let paused: Promise<void> | undefined;
+  let resume: () => void;
+  await page.routeWebSocket("**", async socket => {
+    if (paused) await paused;
+    const upstream = socket.connectToServer();
+    socket.onMessage(data => { if (!paused) upstream.send(data); });
+    upstream.onMessage(data => { if (!paused) socket.send(data); });
+  });
+  return {
+    pause() { paused = new Promise<void>(resolve => { resume = resolve; }); },
+    resume() { paused = undefined; resume(); },
+  };
+}
+
 async function login(page: any) {
   await page.goto("/");
   await page.getByLabel("Server token").fill(readFileSync(`${testHome}/web-token`, "utf8"));
@@ -103,10 +120,11 @@ test("offline mobile: the saved copy renders on reload with the server down, dra
 
 test("offline mobile: a socket that died silently reconnects within the heartbeat window", async ({ page }) => {
   await page.clock.install();
+  const link = await interruptibleLink(page);
   await login(page);
   await openAgent(page, "Agent 00");
   await expect(page.locator(".item").first()).toBeVisible();
-  signal("SIGSTOP");
+  link.pause();
   try {
     // The socket still looks open; only the heartbeat's probe can tell.
     await page.clock.fastForward(21_000);
@@ -115,7 +133,7 @@ test("offline mobile: a socket that died silently reconnects within the heartbea
     await expect(banner(page)).toHaveText(/^Reconnecting… · showing saved copy from \d/);
     await expect(page.getByRole("button", { name: /^(Send|Queue)$/ })).toBeDisabled();
   } finally {
-    signal("SIGCONT");
+    link.resume();
   }
   await expect(banner(page)).toHaveCount(0, { timeout: 15_000 });
   await send(page, "back again");
@@ -123,11 +141,12 @@ test("offline mobile: a socket that died silently reconnects within the heartbea
 });
 
 test("offline mobile: coming back to the page checks the connection at once", async ({ page }) => {
+  const link = await interruptibleLink(page);
   await login(page);
   await openAgent(page, "Agent 00");
   await expect(page.locator(".item").first()).toBeVisible();
   await page.waitForTimeout(1200);
-  signal("SIGSTOP");
+  link.pause();
   const started = Date.now();
   try {
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -135,7 +154,7 @@ test("offline mobile: coming back to the page checks the connection at once", as
     // Well before the heartbeat would have noticed.
     expect(Date.now() - started).toBeLessThan(15_000);
   } finally {
-    signal("SIGCONT");
+    link.resume();
   }
   await expect(banner(page)).toHaveCount(0, { timeout: 15_000 });
   await expect(page.locator(".item").first()).toBeVisible();
@@ -144,11 +163,12 @@ test("offline mobile: coming back to the page checks the connection at once", as
 });
 
 test("offline mobile: a chat opened on a dead socket shows one banner, not a second error", async ({ page }) => {
+  const link = await interruptibleLink(page);
   await login(page);
   await openAgent(page, "Agent 00");
   await expect(page.locator(".item").first()).toBeVisible();
   await page.waitForTimeout(1200);
-  signal("SIGSTOP");
+  link.pause();
   try {
     // Back from the background, the first tap opens another chat: its load
     // waits on the dead socket until the resume check drops it.
@@ -158,7 +178,7 @@ test("offline mobile: a chat opened on a dead socket shows one banner, not a sec
     await page.waitForTimeout(500);
     await expect(page.locator("main > .banner")).toHaveCount(0);
   } finally {
-    signal("SIGCONT");
+    link.resume();
   }
   await expect(banner(page)).toHaveCount(0, { timeout: 15_000 });
   await expect(page.locator("main > .banner")).toHaveCount(0);

@@ -3277,6 +3277,21 @@
                     "waiting"
                   ]
                 },
+                "activity": {
+                  "type": "object",
+                  "properties": {
+                    "messageAt": {
+                      "type": "number"
+                    },
+                    "replyAt": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "messageAt",
+                    "replyAt"
+                  ]
+                },
                 "loaded": {
                   "type": "boolean"
                 },
@@ -3504,6 +3519,21 @@
               "idle",
               "running",
               "waiting"
+            ]
+          },
+          "activity": {
+            "type": "object",
+            "properties": {
+              "messageAt": {
+                "type": "number"
+              },
+              "replyAt": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "messageAt",
+              "replyAt"
             ]
           },
           "loaded": {
@@ -3865,6 +3895,21 @@
               "waiting"
             ]
           },
+          "activity": {
+            "type": "object",
+            "properties": {
+              "messageAt": {
+                "type": "number"
+              },
+              "replyAt": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "messageAt",
+              "replyAt"
+            ]
+          },
           "loaded": {
             "type": "boolean"
           },
@@ -4132,6 +4177,21 @@
               "idle",
               "running",
               "waiting"
+            ]
+          },
+          "activity": {
+            "type": "object",
+            "properties": {
+              "messageAt": {
+                "type": "number"
+              },
+              "replyAt": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "messageAt",
+              "replyAt"
             ]
           },
           "loaded": {
@@ -9312,6 +9372,21 @@
             "running",
             "waiting"
           ]
+        },
+        "activity": {
+          "type": "object",
+          "properties": {
+            "messageAt": {
+              "type": "number"
+            },
+            "replyAt": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "messageAt",
+            "replyAt"
+          ]
         }
       },
       "required": [
@@ -9441,6 +9516,21 @@
                 "idle",
                 "running",
                 "waiting"
+              ]
+            },
+            "activity": {
+              "type": "object",
+              "properties": {
+                "messageAt": {
+                  "type": "number"
+                },
+                "replyAt": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "messageAt",
+                "replyAt"
               ]
             },
             "loaded": {
