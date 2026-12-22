@@ -101,7 +101,7 @@ export function createHandlers(
   // their catalog (full Claude model ids, OpenCode provider/model pairs).
   const checkMode = async (provider: ProviderId, mode: string | undefined) => {
     if (!mode) return;
-    const modes = await agents.catalog(provider).then((c) => c.modes, () => null);
+    const modes = await agents.modes(provider);
     if (modes && !modes.some((m) => m.id === mode))
       throw new RpcError(ErrorCode.InvalidParams, `unknown ${provider} mode "${mode}" (modes: ${modes.map((m) => m.id).join(", ") || "none"})`);
   };
@@ -209,7 +209,7 @@ export function createHandlers(
     "project.agentsMd": (p) => readAgentsMd(getProject(p.id).path),
     "project.setAgentsMd": (p) => writeAgentsMd(getProject(p.id).path, p.content, p.expectedSha256),
     "project.memories": async (p) => ({ agents: await listMemories(agents.installedProviders(), getProject(p.id).path) }),
-    "agent.list": (p) => ({ agents: store.listAgents(p).map((a) => agents.withStatus(a)) }),
+    "agent.list": (p) => ({ agents: agents.listWithStatus(p) }),
     "agent.get": (p) => getAgent(p.id),
     "agent.create": async (p) => {
       const config = applyProviderDefaults(providerDefaults(agents.agentPrompt.home, p.provider), p.config);

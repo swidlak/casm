@@ -9,6 +9,7 @@ export function AgentSummary({ agent, status, online = true, unread = false }: {
     <span className="agent-summary">
       <span className="agent-name" title={[agent.name, counts].filter(Boolean).join(" · ")}>{agent.name}</span>
     </span>
+    {counts && <span className="visually-hidden"> {counts}</span>}
     <span className="agent-end"><AgentActivity agent={agent} status={status} online={online} unread={unread} /></span>
   </>;
 }
