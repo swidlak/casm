@@ -982,7 +982,7 @@ function App() {
       </main>
     );
   return (
-    <div className="app">
+    <div className="app" data-chat-width={chatWidth}>
       {launcher && <Launcher hosts={hosts} models={rowModels} online={online} current={selection} choose={chooseAgent}
         action={(a) => a.kind === "find" ? requestAnimationFrame(openFind) : setLauncherAction(a)} close={() => setLauncher(false)} />}
       {launcherAction && <LauncherDestination target={launcherAction} rpc={rpc.current} online={online} choose={chooseAgent} close={() => setLauncherAction(undefined)}
@@ -1095,7 +1095,7 @@ function App() {
           }} />
         </footer>
       </aside>
-      <main className={`chat${starting ? " start" : ""}`} data-chat-width={chatWidth}>
+      <main className={`chat${starting ? " start" : ""}`}>
         <header>
           <button type="button" className="mobile icon-button" aria-label="Agents" title="Agents" onClick={() => showSidebar(true)}>
             <span className="menu-glyph" aria-hidden="true" />
@@ -1533,6 +1533,7 @@ function Transcript({
     // A classic scrollbar narrows the rows; the bottom area leaves out the same
     // width so the composer lines up with them (overlay scrollbars measure 0).
     const chatEl = box.current.closest<HTMLElement>(".chat");
+    const app = box.current.closest<HTMLElement>(".app");
     const gutter = () => {
       const el = scroller.current;
       chatEl?.style.setProperty("--chat-scrollbar", `${el ? el.offsetWidth - el.clientWidth : 0}px`);
@@ -1567,11 +1568,11 @@ function Transcript({
     // Some re-layouts (a streamed row replaced by its final item, rows above
     // resizing) change no observed box and fire no scroll; any DOM change does.
     const mutated = new MutationObserver((records) => {
-      if (records.some((record) => record.target === chatEl)) gutter();
+      if (records.some((record) => record.target === app)) gutter();
       stick();
     });
     if (el) mutated.observe(el, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["style"] });
-    if (chatEl) mutated.observe(chatEl, { attributes: true, attributeFilter: ["data-chat-width"] });
+    if (app) mutated.observe(app, { attributes: true, attributeFilter: ["data-chat-width"] });
     const wrapper = box.current;
     const times = (swipe.current = swipeTimes(wrapper));
     return () => {

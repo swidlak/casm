@@ -601,7 +601,7 @@ footer > span:not(.error):before {
   min-height: 0;
   background: var(--bg);
 }
-.chat[data-chat-width="classic"] {
+.app[data-chat-width="classic"] .chat {
   --chat-measure: 630px;
   --desktop-chat-gutters: 48px;
 }
