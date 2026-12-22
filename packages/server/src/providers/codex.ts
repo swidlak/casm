@@ -1512,6 +1512,7 @@ export async function readCommands(cwd: string, context?: ProviderContext): Prom
 export function codexProvider(): Provider {
   return {
     id: "codex",
+    fixedModes: MODE_INFO,
     open: (opts) => new CodexSession(opts),
     history: readHistory,
     catalog: readCatalog,
