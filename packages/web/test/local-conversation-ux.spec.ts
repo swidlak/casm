@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { openNewAgent, test, expect } from "./fixtures.ts";
 import { testHome } from "./config.ts";
@@ -50,7 +51,7 @@ test("a topic title and a manual rename persist in the current chat", async ({ p
 
 test("on Windows, a local file preview sends the requested path only when Open file is clicked", async ({ page }) => {
   test.skip(process.platform !== "win32");
-  const path = testHome + "/exports/notes.md";
+  const path = join(testHome, "exports", "notes.md");
   const opened: string[] = [];
   await page.exposeFunction("recordFileOpen", (file: string) => opened.push(file));
   await page.addInitScript(() => {
@@ -73,5 +74,5 @@ test("on Windows, a local file preview sends the requested path only when Open f
   await expect(dialog.getByRole("button", { name: "Copy path" })).toBeVisible();
   expect(opened).toEqual([]);
   await dialog.getByRole("button", { name: "Open file", exact: true }).click();
-  await expect.poll(() => opened).toEqual([path.replaceAll("\\", "/")]);
+  await expect.poll(() => opened).toEqual([path]);
 });

@@ -50,9 +50,15 @@ export function cursorBin(): string {
   return process.env.CASM_CURSOR_PATH ?? "cursor-agent";
 }
 
-// CASM_CURSOR_ARGS: extra arguments before the `acp` subcommand (global options).
-function cursorArgs(): string[] {
-  return [...(process.env.CASM_CURSOR_ARGS ?? "").split(" ").filter(Boolean), "acp"];
+// Keep the space-separated format for simple options. JSON preserves
+// individual arguments containing spaces without invoking a shell.
+export function cursorArgs(raw = process.env.CASM_CURSOR_ARGS ?? ""): string[] {
+  if (!raw.trimStart().startsWith("[")) return [...raw.split(" ").filter(Boolean), "acp"];
+  let args: unknown;
+  try { args = JSON.parse(raw); } catch { /* Report the format without echoing arguments. */ }
+  if (!Array.isArray(args) || !args.every(arg => typeof arg === "string"))
+    throw new Error("CASM_CURSOR_ARGS must be a JSON array of strings");
+  return [...args, "acp"];
 }
 
 // --- normalization (shared by history and live sessions)
@@ -903,6 +909,7 @@ class CursorSession implements ProviderSession {
 export function cursorProvider(): Provider {
   return {
     id: "cursor",
+    fixedModes: CURSOR_MODES,
     open: (opts) => new CursorSession(opts),
     async history(sessionId, cwd, context) {
       const live = liveSessions.get(sessionKey(sessionId, cwd, context?.env));

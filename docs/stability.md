@@ -2,9 +2,15 @@
 
 On foreground resume the client probes a silent socket for one second. A failed
 probe reconnects after 250 ms; repeated connection failures back off to 15 seconds.
-Peer discovery runs independently of the selected transcript. The foreground chat
-loads before background unread-history scans, with stale loads discarded after a
-connection loss. The saved transcript remains readable during recovery.
+Peer discovery runs independently of the selected transcript. The client
+discards stale loads after a connection loss and keeps the saved transcript
+readable during recovery. Unread markers use reply metadata and subscribed
+events without opening other chats.
+
+A manual Codex or Cursor failure is checked when a retry or queued send needs it.
+Archived chats wait for restore. Scheduled retries check the original
+session before resending. If history is unavailable or the turn cannot be
+identified reliably, the message stays pending for review.
 
 Codex history uses the live app-server connection when available. Offline sessions
 reuse at most six native snapshots, keyed by transcript modification time and size.

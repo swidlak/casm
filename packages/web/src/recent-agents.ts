@@ -4,7 +4,7 @@ export const RECENT_AGENT_COUNT = 5;
 export type ChatActivity = (agent: Agent) => number;
 
 export function agentActivity(agent: Agent, messageAt?: number): number {
-  return messageAt || Date.parse(agent.createdAt) || 0;
+  return Math.max(messageAt ?? 0, agent.activity?.messageAt ?? 0) || Date.parse(agent.createdAt) || 0;
 }
 
 export function lastMessageTime(items: readonly Item[]): number {

@@ -28,20 +28,31 @@ including the installed PWA; other devices keep their own preference.
 
 ## Finding and organizing chats
 
-Within a project, chats are ordered by recent activity. A parent's block moves
-up when one of its nested agents has newer activity. Chat rows keep two lines:
-name and model metadata. The dot carries the state, with an accessible label and
-tooltip: blue/teal for working, green for an unread assistant message, red/coral
-for a waiting decision or failure. Red has priority over unread green; unread
-green has priority over working blue. There is no extra status-text line.
+Each project initially shows five recent conversations, plus the active
+one if it falls outside those five. The latest user or assistant message
+sets the order. The client uses saved message times and server metadata.
+For an older chat without a timestamp it falls back to creation time until
+the transcript is opened. Renames and settings changes do not move a chat.
+Expand the project to see all conversations in message or alphabetical order.
 
-Unread means a new assistant message, not a tool event, own prompt, changed
-configuration or changed execution status. It clears after viewing the live
-end. On reconnect/resume, the client locates the latest assistant reply in
-previously visited idle chats, so technical logs after a reply do not hide it.
-Markers survive reload and belong to this browser/PWA. Existing history forms
-a baseline, and legacy generic-activity flags are cleared during migration.
-**Needs attention** filters to waiting/failed chats or unread replies.
+Each row shows the provider icon, name and state on one line. The tooltip
+and screen reader text include counts for queued messages and running
+subagents. Red indicates a waiting decision or failure, green an unread
+reply and blue a working agent, in that order of priority.
+
+Use **Reorder folders** above the project list to save the folder order
+for each host in this browser.
+
+A new assistant message sets the unread dot. Reading the live end clears it.
+Prompts, tool events and status changes never set it. Each browser or PWA
+keeps its own baseline across reloads. New hosts report the latest reply
+with the chat list and live events. On older hosts the client uses cached and
+live messages, so a reply missed while disconnected may appear only on open.
+**Needs attention** shows waiting or failed chats and unread replies.
+
+The sidebar does not load native transcripts. Opening a chat loads its
+history and the selected provider's catalog. Typing a slash opens the
+command list. Sending on a live subscription reuses that subscription.
 
 Open a chat's **Chat options** button in its header and choose **Archive chat**,
 then confirm. Archiving hides it on all devices and stops that agent, keeping
@@ -149,9 +160,9 @@ On a phone the sidebar is behind the **Agents** button.
 The transcript shows prompts, replies (Markdown with highlighted code), reasoning
 (collapsed as **Thinking**), tool calls with their status, duration and
 output, plans, subagents and notices. A tool still running after a second
-shows its newest output lines under its card, at a fixed height and following
-the end unless you scroll up; opened, the card's output follows the end instead,
-and the finished result replaces the stream. A command an agent left running in the
+shows its last three output lines inside its folded card, under the title;
+opened, the card's output follows the end instead, and the finished result
+replaces the stream. A command an agent left running in the
 background (Claude's background Bash or Monitor) is a **Background** row: what
 it is for, the command, and Running until it ends as Done, Failed or Stopped.
 Opening it shows the end of its output, updated while it runs. Rows with
@@ -474,9 +485,9 @@ this browser/PWA. They do not change another person's client or an agent's safet
 policy:
 
 - **Show unread reply indicators** enables the green unread-assistant-reply dot.
-  Disabling it also disables background history scans used solely for that marker.
+  The indicator uses message metadata and live events.
   Running, waiting, failed and unloaded status indicators continue to work.
-- **Recent activity first** sorts chat families by their latest activity. Turn it
+- **Latest message first** orders the full list by message time. Turn it
   off for alphabetical ordering while keeping parent/child relationships.
 - **Work details in chat** switches grouped technical activity and routine approval
   notices to the original individual view. Errors and decisions remain visible.
@@ -486,4 +497,4 @@ policy:
 Connection recovery, nonblocking process cleanup and quota-bucket corrections are
 reliability fixes and always enabled. Archiving is an explicit action shared across
 clients; it stops the agent and retains native history. Deletion requires a separate
-confirmation. The compact two-line chat row does not add status text rows.
+confirmation. Chat rows keep a single line.

@@ -64,6 +64,10 @@ export type Peer = z.infer<typeof Peer>;
 export const AgentStatus = z.enum(["idle", "running", "waiting"]);
 export type AgentStatus = z.infer<typeof AgentStatus>;
 
+// Sidebar metadata only. Older hosts omit this, so clients can fall back to
+// previously observed messages without walking every provider's history.
+const AgentActivity = z.object({ messageAt: z.number(), replyAt: z.number() });
+
 export const Agent = z.object({
   id: z.string(),
   projectId: z.string(),
@@ -83,6 +87,7 @@ export const Agent = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   status: AgentStatus,
+  activity: AgentActivity.optional(),
   // Whether a provider process is open for the agent. False while idle without
   // one: not opened since the server started, or unloaded after idling longer
   // than the host's idleUnloadMinutes. The next message opens one and resumes
@@ -1138,7 +1143,7 @@ export type Result<M extends MethodName> = z.infer<Methods[M]["result"]>;
 
 export const notifications = {
   "agent.event": z.object({ agentId: z.string(), event: AgentEvent }),
-  "agent.status": z.object({ agentId: z.string(), status: AgentStatus }),
+  "agent.status": z.object({ agentId: z.string(), status: AgentStatus, activity: AgentActivity.optional() }),
   "agent.changed": z.object({ agent: Agent }),
   "agent.removed": z.object({ agentId: z.string() }),
   "project.changed": z.object({ project: Project }),

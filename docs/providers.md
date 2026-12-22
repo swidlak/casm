@@ -436,7 +436,9 @@ server: `cursor-agent acp`, one process per open agent, JSON-RPC 2.0 over
 stdio. Sign in once on the host with `cursor-agent login` (or give the agent
 `CURSOR_API_KEY` in its env); casm never handles the credentials.
 `CASM_CURSOR_PATH` overrides the binary, `CASM_CURSOR_ARGS` adds global
-options before `acp`. Checked live against cursor-agent 2026.11.22 on Windows
+options before `acp`. Separate simple options with spaces. For arguments that
+contain spaces, use a JSON array of strings such as `["--option", "a b"]`.
+Checked live against cursor-agent 2026.11.22 on Windows
 (new chat, tool call with a permission request, `session/load` replay).
 
 - Start, resume, history: `session/new` / `session/load`; the native id is
@@ -444,6 +446,12 @@ options before `acp`. Checked live against cursor-agent 2026.11.22 on Windows
   of an agent that isn't open loads the chat in a short-lived process and reads
   the replayed `session/update` notifications (cached 30 s for paging); an open
   agent serves its own transcript.
+- Opening a project or switching back to a healthy connection leaves idle
+  Cursor chats alone. The sidebar uses timestamps from the host. Choosing
+  Cursor in the composer can load its catalog, and opening an older chat
+  can start the replay described above. Commands load when you type a slash.
+- A manually held failure is checked against its original chat when a retry
+  or a queued message needs it. Timed retries keep their startup check.
 - Streaming and thinking: `agent_message_chunk`, `agent_thought_chunk`.
 - Interrupt: `session/cancel`.
 - Steer **partial**: ACP has no steering. A message steered into a turn waits

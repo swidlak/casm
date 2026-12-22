@@ -8,6 +8,7 @@ import {
   acpMcpServers,
   askQuestionRequest,
   askQuestionResponse,
+  cursorArgs,
   cursorProvider,
   stripContext,
   withContext,
@@ -175,15 +176,24 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 });
 `;
 
+test("Cursor accepts existing options and paths with spaces as separate arguments", () => {
+  assert.deepEqual(cursorArgs(""), ["acp"]);
+  assert.deepEqual(cursorArgs("--flag  --option value"), ["--flag", "--option", "value", "acp"]);
+  const path = "C:\\\\Test Folder\\\\app.cjs";
+  assert.deepEqual(cursorArgs(JSON.stringify(["--file", path])), ["--file", path, "acp"]);
+  assert.throws(() => cursorArgs("["), /JSON array/);
+  assert.throws(() => cursorArgs("[1]"), /JSON array/);
+});
+
 async function fakeCursor(t: { after: (fn: () => Promise<void>) => void }) {
   const dir = await mkdtemp(join(tmpdir(), "casm-cursor-test-"));
-  const bin = join(dir, "fake-cursor.cjs");
+  const bin = join(dir, "fake cursor.cjs");
   await writeFile(bin, FAKE);
   const log = join(dir, "log.jsonl");
   const saved = { path: process.env.CASM_CURSOR_PATH, args: process.env.CASM_CURSOR_ARGS, log: process.env.FAKE_LOG };
   // node <fake> acp: works the same on every platform.
   process.env.CASM_CURSOR_PATH = process.execPath;
-  process.env.CASM_CURSOR_ARGS = bin;
+  process.env.CASM_CURSOR_ARGS = JSON.stringify([bin]);
   process.env.FAKE_LOG = log;
   const sessions: ProviderSession[] = [];
   t.after(async () => {

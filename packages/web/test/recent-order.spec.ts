@@ -9,12 +9,9 @@ test("the last message orders both lists and A-Z stays visible on a narrow scree
   await page.routeWebSocket(/.*/, socket => {
     const server = socket.connectToServer();
     const listIds = new Set<unknown>();
-    const histories = new Map<unknown, string>();
-    let lastChat: string;
     socket.onMessage(raw => {
       const request = JSON.parse(String(raw));
       if (request.method === "agent.list") listIds.add(request.id);
-      if (request.method === "agent.history") histories.set(request.id, request.params.id);
       server.send(raw);
     });
     server.onMessage(raw => {
@@ -22,17 +19,9 @@ test("the last message orders both lists and A-Z stays visible on a narrow scree
       if (listIds.delete(response.id)) {
         const chats = response.result?.agents;
         const older = chats?.find((a: { name: string }) => a.name === "Agent 17");
-        if (older) lastChat = older.id;
+        if (older) older.activity = { messageAt: Date.parse("2070-01-01T00:00:00Z"), replyAt: 0 };
         const renamed = chats?.find((a: { name: string }) => a.name === "Agent 18");
         if (renamed) renamed.updatedAt = "2099-01-02T00:00:00Z";
-      }
-      const id = histories.get(response.id);
-      if (id) {
-        histories.delete(response.id);
-        if (id === lastChat) response.result = { start: 0, total: 2, items: [
-          { kind: "user", id: "prompt", text: "New message", at: "2070-01-01T00:00:00Z" },
-          { kind: "notice", id: "log", text: "Later tool activity", at: "2099-01-01T00:00:00Z" },
-        ] };
       }
       socket.send(JSON.stringify(response));
     });

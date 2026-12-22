@@ -35,3 +35,13 @@ test("message time orders both lists without treating metadata or tool events as
   assert.deepEqual(agentHierarchy(recent, "project", null, activity).map(row => row.agent.id), ["0", "5", "4", "3", "2"]);
   assert.deepEqual(agentHierarchy(chats, "project", null, activity).map(row => row.agent.id), ["0", "5", "4", "3", "2", "1"]);
 });
+
+test("the first render can use server activity without overwriting newer local evidence", () => {
+  const agent = {
+    createdAt: new Date(500).toISOString(), activity: { messageAt: 1000, replyAt: 750 },
+  } as Agent;
+  assert.equal(agentActivity(agent), 1000);
+  assert.equal(agentActivity(agent, 800), 1000);
+  assert.equal(agentActivity(agent, 1250), 1250);
+  assert.equal(agentActivity({ ...agent, activity: undefined }), 500);
+});

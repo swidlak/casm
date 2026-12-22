@@ -175,17 +175,19 @@ const provider: Provider = {
   },
 };
 const p = store.createProject({ name: "Test project", path: home });
+const codexOnly = process.env.CASM_WEB_TEST_SCENARIO === "codex-only";
 for (let i = 0; i < 65; i++) {
   const a = store.createAgent({
     projectId: p.id,
     name: `Agent ${String(i).padStart(2, "0")}`,
-    provider: "claude",
+    provider: codexOnly && i === 0 ? "codex" : codexOnly && i === 1 ? "cursor" : "claude",
     cwd: home,
     config: {},
   });
   // Fixed order for the sidebar, even when the loop creates several rows in one millisecond.
   const createdAt = new Date(Date.UTC(2026, 0, 1) - i * 1000).toISOString();
   histories.set(`fake-history-${i}`, [...history]);
+  store.recordMessage(a.id, Date.parse(history.at(-1)!.at!), true);
   store.updateAgent(a.id, { nativeSessionId: `fake-history-${i}` });
   store.db.prepare("UPDATE agents SET created_at = ?, updated_at = ? WHERE id = ?").run(createdAt, createdAt, a.id);
 }
