@@ -158,6 +158,33 @@ test("consecutive steers share a reply timestamped before the failure was saved"
   assert.deepEqual(f.sent, []);
 });
 
+test("a later independent send cannot answer an earlier failed prompt", async t => {
+  const f = fixture(t);
+  const id = f.create("separate");
+  const m = f.failed(id);
+  const later = new Date(Date.parse(m.createdAt) + 10_000).toISOString();
+  f.replies.set("separate", () => [answered[0], { kind: "user", id: "b", text: "new", at: later }, { ...answered[1], at: later }]);
+  const manager = f.manager();
+  await manager.dropAnsweredFailed();
+  await manager.retryPending(id, m.id);
+  assert.deepEqual(f.sent, ["prompt"]);
+});
+
+test("undated native user IDs distinguish an answered attempt from an ambiguous replay", async t => {
+  const f = fixture(t);
+  const id = f.create("exact");
+  const m = f.store.addPending({ agentId: id, text: "prompt", reason: "failed", notBefore: null, note: null,
+    attemptStart, attemptItemId: "native-id" });
+  f.replies.set("exact", () => [
+    { kind: "user", id: "native-id", text: "prompt" }, { kind: "assistant", id: "answer", text: "done" },
+    { kind: "user", id: "later", text: "prompt" },
+  ]);
+  const manager = f.manager();
+  await manager.dropAnsweredFailed();
+  await assert.rejects(manager.retryPending(id, m.id), /already answered/);
+  assert.deepEqual(f.sent, []);
+});
+
 test("archived retries stay asleep until restore, then check before sending", async t => {
   const f = fixture(t);
   const id = f.create("archived");

@@ -1195,9 +1195,10 @@ test("a prompt the agent hasn't answered when the server stops is kept as a fail
   const answered = s2.createAgent({ projectId: project.id, name: "answered", provider: "claude", cwd: "/tmp", config: {} });
   const silent = s2.createAgent({ projectId: project.id, name: "silent", provider: "claude", cwd: "/tmp", config: {} });
   const srv = await startServer({ store: s2, providers: [provider], host: "127.0.0.1", port: 0, version: "test" });
-  srv.agents.send(silent.id, { text: "slow, never answered" });
+  // Undated replay must use the same user IDs the provider received.
+  srv.agents.send(silent.id, { id: "u", text: "slow, never answered" });
   await new Promise((r) => setTimeout(r, 30));
-  srv.agents.send(silent.id, { text: "slow steer, never answered" }, "steer");
+  srv.agents.send(silent.id, { id: "u2", text: "slow steer, never answered" }, "steer");
   srv.agents.send(answered.id, { text: "partial, then slow" });
   await new Promise((r) => setTimeout(r, 30));
   await srv.close();

@@ -120,6 +120,9 @@ export type Notify = <N extends NotificationName>(name: N, params: NotificationP
 export class AgentManager {
   private commandCache = new Map<string, { at: number; pending: boolean; promise: Promise<Command[]> }>();
   private promptOrder = new WeakMap<Prompt, number>();
+  // A steer can fail after another turn has started. Keep its original
+  // turn and provider identity for replay, without retaining past prompts.
+  private attempts = new WeakMap<Prompt, { start: number; itemId: string }>();
   private nextPromptOrder = 0;
   private live = new Map<string, Live>();
   private catalogs = new Map<ProviderId, { at: number; catalog: Promise<Catalog> }>();
@@ -596,6 +599,7 @@ export class AgentManager {
     l.answers = 0;
     l.steered = [];
     l.lastReply = null;
+    l.turnStartedAt = Date.now();
     this.emit(id, { type: "turnStarted", turnId: l.turnId });
     this.statusChanged(id);
     this.guard(id, l, () => l.session!.shell(command, randomUUID(), l.turnId!));
@@ -615,6 +619,7 @@ export class AgentManager {
 
   private sendToSession(id: string, l: Live, prompt: Prompt) {
     const itemId = prompt.id ??= randomUUID();
+    this.attempts.set(prompt, { start: l.turnStartedAt, itemId });
     // A retry keeps its place ahead of later retained inputs even though it
     // reaches the provider under a fresh item id.
     const previous = [...l.retained.values()].find(entry => entry.pendingId === (prompt.keep?.id ?? itemId));
@@ -751,6 +756,10 @@ export class AgentManager {
         return;
       }
       case "userMessageId": {
+        const prompt = l.sending.get(e.itemId) ?? (l.prompt?.id === e.itemId
+          ? l.prompt : l.steered.find(s => s.prompt.id === e.itemId)?.prompt);
+        const attempt = prompt && this.attempts.get(prompt);
+        if (attempt) attempt.itemId = e.nativeId;
         const sender = this.store.messageSender(id, e.itemId);
         if (sender) this.store.saveMessageSender(id, e.nativeId, sender);
         return;
@@ -905,7 +914,11 @@ export class AgentManager {
       if (existing) return existing.pendingId;
       // Each attempt uses a fresh native item id; retries retain their pending id.
       const { keep, ...p } = prompt;
-      const pendingId = this.store.addPending({ agentId: id, ...p, id: keep?.id, ...kept(prompt), attemptStart: l.turnStartedAt || undefined, front: true }).id;
+      const attempt = this.attempts.get(prompt);
+      const pendingId = this.store.addPending({
+        agentId: id, ...p, id: keep?.id, ...kept(prompt), front: true,
+        attemptStart: attempt?.start, attemptItemId: attempt?.itemId,
+      }).id;
       l.retained.set(key, { prompt, pendingId });
       return pendingId;
     });
@@ -1277,32 +1290,36 @@ export class AgentManager {
   }>();
 
   private answerState(m: PendingRow, items: Item[]): "answered" | "unanswered" | "uncertain" {
-    // createdAt is when the failure was saved, possibly well after a reply.
-    // Codex can timestamp the whole turn at its start, rounded to seconds.
+    // Prefer the provider's original user item. Cursor replay has stable IDs
+    // but no dates. Codex may timestamp a whole turn at its start in seconds.
     const start = m.attemptStart;
     const end = Date.parse(m.createdAt);
-    const asked = items.findLastIndex(i => {
-      if (i.kind !== "user" || i.text !== m.text) return false;
+    const exact = m.attemptItemId && items.findIndex(i =>
+      i.kind === "user" && i.id === m.attemptItemId && i.text.trim() === m.text.trim());
+    const identified = typeof exact === "number" && exact >= 0;
+    const asked = identified ? exact : items.findLastIndex(i => {
+      if (i.kind !== "user" || i.text.trim() !== m.text.trim()) return false;
       const at = Date.parse(i.at ?? "");
       return !(at > end + 1000 || (start !== undefined && at < start - 1000));
     });
     if (asked === -1) return "unanswered";
     let adjacent = true;
+    let uncertain = !identified && (start === undefined || !Number.isFinite(Date.parse(items[asked].at ?? "")));
     for (let i = asked + 1; i < items.length; i++) {
       const item = items[i];
       if (item.kind === "user") {
-        if (adjacent) continue; // consecutive steers can share one reply
-        break;
+        // Consecutive steers may share a reply. A later independent send
+        // cannot answer a prompt that had already failed.
+        const at = Date.parse(item.at ?? "");
+        if (!adjacent || at > end + 1000) break;
+        if (!Number.isFinite(at) && !this.store.listPending(m.agentId).some(other =>
+          start !== undefined && other.attemptStart === start && other.attemptItemId === item.id)) uncertain = true;
+        continue;
       }
       adjacent = false;
       if (item.kind !== "assistant" || !item.text.trim()) continue;
-      const at = Date.parse(items[asked].at ?? "");
-      const reply = Date.parse(item.at ?? "");
-      if (start !== undefined && reply < start - 1000) continue;
-      // Do not discard an old failure or repeat a possibly answered message
-      // when a legacy row or undated transcript cannot distinguish the two.
-      if (start === undefined || !Number.isFinite(at)) return "uncertain";
-      return "answered";
+      if (!identified && start !== undefined && Date.parse(item.at ?? "") < start - 1000) continue;
+      return uncertain ? "uncertain" : "answered";
     }
     return "unanswered";
   }
@@ -1311,7 +1328,7 @@ export class AgentManager {
     const now = this.store.getPending(m.id);
     return now?.agentId === m.agentId && now.reason === "failed" && now.createdAt === m.createdAt
       && now.text === m.text && now.notBefore === m.notBefore && now.attempts === m.attempts
-      && now.attemptStart === m.attemptStart;
+      && now.attemptStart === m.attemptStart && now.attemptItemId === m.attemptItemId;
   }
 
   private async checkBeforeResend(id: string, messageId: string, background = false) {
@@ -1340,7 +1357,7 @@ export class AgentManager {
     }
     const state = items && this.answerState(m, items);
     if (!state || state === "uncertain") {
-      const note = state ? "A matching reply has no reliable turn time. Nothing sent. Review the conversation and edit or cancel the pending message."
+      const note = state ? "A matching reply could not be tied to this attempt. Nothing sent. Review the conversation and edit or cancel the pending message."
         : "Could not check the original session. Nothing sent. Retry when history is available or edit the pending message.";
       if (m.notBefore) {
         this.store.holdFailed(messageId, note);
