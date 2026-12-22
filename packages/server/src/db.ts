@@ -24,6 +24,8 @@ export type Pending = {
   notBefore: string | null;
   note: string | null;
   attempts: number;
+  attemptStart?: number;
+  attemptItemId?: string;
   createdAt: string;
 };
 
@@ -56,6 +58,8 @@ function toPending(r: Row): Pending {
     notBefore: (r.not_before as string | null) ?? null,
     note: (r.note as string | null) ?? null,
     attempts: r.attempts as number,
+    ...(r.attempt_start_ms != null ? { attemptStart: r.attempt_start_ms as number } : {}),
+    ...(r.attempt_item_id != null ? { attemptItemId: r.attempt_item_id as string } : {}),
     createdAt: r.created_at as string,
   };
 }
@@ -80,6 +84,8 @@ CREATE TABLE IF NOT EXISTS agents (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   title_pending INTEGER NOT NULL DEFAULT 0,
+  last_message_ms INTEGER NOT NULL DEFAULT 0,
+  last_reply_ms INTEGER NOT NULL DEFAULT 0,
   provider TEXT NOT NULL,
   cwd TEXT NOT NULL,
   config TEXT NOT NULL DEFAULT '{}',
@@ -206,6 +212,7 @@ function toAgent(r: Row): StoredAgent {
     projectId: r.project_id as string,
     name: r.name as string,
     titlePending: r.title_pending === 1,
+    activity: { messageAt: Number(r.last_message_ms), replyAt: Number(r.last_reply_ms) },
     provider: r.provider as ProviderId,
     cwd: r.cwd as string,
     config: JSON.parse(r.config as string),
@@ -231,7 +238,11 @@ export class Store {
     this.addColumn("past_sessions", "reader_context", "TEXT");
     this.addColumn("agents", "effective_model", "TEXT");
     this.addColumn("agents", "title_pending", "INTEGER NOT NULL DEFAULT 0");
+    this.addColumn("agents", "last_message_ms", "INTEGER NOT NULL DEFAULT 0");
+    this.addColumn("agents", "last_reply_ms", "INTEGER NOT NULL DEFAULT 0");
     this.addColumn("pending", "sender", "TEXT");
+    this.addColumn("pending", "attempt_start_ms", "INTEGER");
+    this.addColumn("pending", "attempt_item_id", "TEXT");
     this.addColumn("tokens", "last_used_at", "TEXT");
     // casm's own MCP tools (config.casmTools) are gone; agents use the casm CLI.
     this.db.exec(`UPDATE agents SET config = json_remove(config, '$.casmTools') WHERE json_type(config, '$.casmTools') IS NOT NULL;
@@ -339,6 +350,21 @@ export class Store {
     return this.getAgent(id)!;
   }
 
+  // A rename, settings change, tool update or history read is not a message.
+  // Keep the two high-water marks on the same row as the agent, without
+  // persisting any text or loading a native provider to populate the list.
+  recordMessage(id: string, at: number, reply: boolean) {
+    if (!Number.isSafeInteger(at) || at <= 0) return;
+    this.db.prepare(`UPDATE agents SET last_message_ms = max(last_message_ms, ?),
+      last_reply_ms = max(last_reply_ms, ?) WHERE id = ?
+      AND (last_message_ms < ? OR last_reply_ms < ?)`).run(at, reply ? at : 0, id, at, reply ? at : 0);
+  }
+
+  messageActivity(id: string): Agent["activity"] {
+    const row = this.db.prepare("SELECT last_message_ms, last_reply_ms FROM agents WHERE id = ?").get(id);
+    return row && { messageAt: Number(row.last_message_ms), replyAt: Number(row.last_reply_ms) };
+  }
+
   updateAgent(
     id: string,
     patch: {
@@ -409,6 +435,21 @@ export class Store {
 
   // --- pending messages, in send order (seq) per agent
 
+  // The sidebar needs just three fields, once for the whole list. Keep the
+  // text and any images out of this query, even on a large installation.
+  pendingForList() {
+    type Brief = Pick<Pending, "reason" | "notBefore" | "note">;
+    const byAgent = new Map<string, Brief[]>();
+    const rows = this.db.prepare("SELECT agent_id, reason, not_before, note FROM pending ORDER BY agent_id, seq").all();
+    for (const r of rows) {
+      const id = r.agent_id as string;
+      let group = byAgent.get(id);
+      if (!group) byAgent.set(id, group = []);
+      group.push({ reason: r.reason as PendingReason, notBefore: r.not_before as string | null, note: r.note as string | null });
+    }
+    return byAgent;
+  }
+
   listPending(agentId?: string): Pending[] {
     const rows = agentId
       ? this.db.prepare("SELECT * FROM pending WHERE agent_id = ? ORDER BY seq").all(agentId)
@@ -424,7 +465,7 @@ export class Store {
       .get(p.agentId) as Row;
     this.db
       .prepare(
-        "INSERT INTO pending (id, agent_id, seq, text, images, sender, reason, not_before, note, attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO pending (id, agent_id, seq, text, images, sender, reason, not_before, note, attempts, created_at, attempt_start_ms, attempt_item_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         id,
@@ -438,6 +479,8 @@ export class Store {
         p.note,
         p.attempts ?? 0,
         now(),
+        p.attemptStart ?? null,
+        p.attemptItemId ?? null,
       );
     return toPending(this.db.prepare("SELECT * FROM pending WHERE id = ?").get(id) as Row);
   }
@@ -491,8 +534,12 @@ export class Store {
     return this.db.prepare("UPDATE pending SET reason = 'queued', not_before = NULL, note = NULL WHERE id = ?").run(id).changes > 0;
   }
 
+  holdFailed(id: string, note: string) {
+    this.db.prepare("UPDATE pending SET not_before = NULL, note = ? WHERE id = ? AND reason = 'failed'").run(note, id);
+  }
+
   editPending(id: string, text: string): boolean {
-    return this.db.prepare("UPDATE pending SET text = ? WHERE id = ?").run(text, id).changes > 0;
+    return this.db.prepare("UPDATE pending SET text = ?, attempt_start_ms = NULL, attempt_item_id = NULL WHERE id = ?").run(text, id).changes > 0;
   }
 
   removePending(id: string): boolean {

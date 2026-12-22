@@ -96,6 +96,9 @@ export interface Provider {
   history(sessionId: string, cwd: string, context?: ProviderContext): Promise<Item[]>;
   // Exact native identity aliases when live events and disk entries use different IDs.
   historyAliases?(sessionId: string, cwd: string, context?: ProviderContext): Promise<Record<string, string>>;
+  // Reuse a provider's exact static catalog modes when validation alone is
+  // needed. Fetching the list of models may boot a complete CLI and its MCPs.
+  readonly fixedModes?: Catalog["modes"];
   // Models and modes available on this host. The manager caches the result.
   catalog(): Promise<Catalog>;
   // Last known context/cost from the provider's store (for agents not running now).

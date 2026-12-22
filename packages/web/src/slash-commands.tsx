@@ -25,11 +25,15 @@ export function useSlashCommands({ rpc, host, agentId, value, setValue, action, 
   const open = enabled && !!agentId && started && dismissed !== value;
   useEffect(() => {
     setCommands([]); setError(""); setDismissed(undefined); providerSelection.current = undefined;
-    if (!rpc || !agentId || !enabled) return;
+  }, [rpc, host, agentId, enabled]);
+  // Command discovery starts some providers. Defer it until the user types /.
+  useEffect(() => {
+    if (!rpc || !agentId || !open) return;
+    setError("");
     let current = true;
     void rpc.call("agent.commands", { id: agentId }, host).then((r) => { if (current) setCommands(r.commands); }).catch((e) => { if (current) setError(String(e)); });
     return () => { current = false; };
-  }, [rpc, host, agentId, enabled]);
+  }, [rpc, host, agentId, open]);
   useEffect(() => { setActive(0); setDismissed(undefined); if (value.split(/\s/, 1)[0] !== `/${providerSelection.current}`) providerSelection.current = undefined; }, [value]);
   const choices: Choice[] = [
     ...casmCommands.map((c) => ({ ...c, source: "casm" as const })),
