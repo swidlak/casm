@@ -49,6 +49,10 @@ for (const legacy of [false, true]) {
     expect(launches.filter(c => c.startsWith("provider."))).toEqual(["provider.catalog:claude"]);
     expect(launches.filter(c => c.startsWith("agent.commands"))).toEqual([]);
     const count = launches.length;
+    const composer = page.getByLabel("Message", { exact: true });
+    await composer.fill("send once");
+    await composer.press("Enter");
+    await expect(page.getByText("echo: send once", { exact: true })).toBeVisible();
     await page.evaluate(() => {
       for (let i = 0; i < 4; i++) {
         window.dispatchEvent(new Event("focus"));

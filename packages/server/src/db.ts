@@ -24,6 +24,7 @@ export type Pending = {
   notBefore: string | null;
   note: string | null;
   attempts: number;
+  attemptStart?: number;
   createdAt: string;
 };
 
@@ -56,6 +57,7 @@ function toPending(r: Row): Pending {
     notBefore: (r.not_before as string | null) ?? null,
     note: (r.note as string | null) ?? null,
     attempts: r.attempts as number,
+    ...(r.attempt_start_ms != null ? { attemptStart: r.attempt_start_ms as number } : {}),
     createdAt: r.created_at as string,
   };
 }
@@ -234,6 +236,7 @@ export class Store {
     this.addColumn("agents", "last_message_ms", "INTEGER NOT NULL DEFAULT 0");
     this.addColumn("agents", "last_reply_ms", "INTEGER NOT NULL DEFAULT 0");
     this.addColumn("pending", "sender", "TEXT");
+    this.addColumn("pending", "attempt_start_ms", "INTEGER");
     this.addColumn("tokens", "last_used_at", "TEXT");
     // casm's own MCP tools (config.casmTools) are gone; agents use the casm CLI.
     this.db.exec(`UPDATE agents SET config = json_remove(config, '$.casmTools') WHERE json_type(config, '$.casmTools') IS NOT NULL;
@@ -449,7 +452,7 @@ export class Store {
       .get(p.agentId) as Row;
     this.db
       .prepare(
-        "INSERT INTO pending (id, agent_id, seq, text, images, sender, reason, not_before, note, attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO pending (id, agent_id, seq, text, images, sender, reason, not_before, note, attempts, created_at, attempt_start_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         id,
@@ -463,6 +466,7 @@ export class Store {
         p.note,
         p.attempts ?? 0,
         now(),
+        p.attemptStart ?? null,
       );
     return toPending(this.db.prepare("SELECT * FROM pending WHERE id = ?").get(id) as Row);
   }
@@ -516,8 +520,12 @@ export class Store {
     return this.db.prepare("UPDATE pending SET reason = 'queued', not_before = NULL, note = NULL WHERE id = ?").run(id).changes > 0;
   }
 
+  holdFailed(id: string, note: string) {
+    this.db.prepare("UPDATE pending SET not_before = NULL, note = ? WHERE id = ? AND reason = 'failed'").run(note, id);
+  }
+
   editPending(id: string, text: string): boolean {
-    return this.db.prepare("UPDATE pending SET text = ? WHERE id = ?").run(text, id).changes > 0;
+    return this.db.prepare("UPDATE pending SET text = ?, attempt_start_ms = NULL WHERE id = ?").run(text, id).changes > 0;
   }
 
   removePending(id: string): boolean {

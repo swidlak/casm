@@ -35,13 +35,16 @@ tooltip: blue/teal for working, green for an unread assistant message, red/coral
 for a waiting decision or failure. Red has priority over unread green; unread
 green has priority over working blue. There is no extra status-text line.
 
-Unread means a new assistant message, not a tool event, own prompt, changed
-configuration or changed execution status. It clears after viewing the live
-end. On reconnect/resume, the client locates the latest assistant reply in
-previously visited idle chats, so technical logs after a reply do not hide it.
-Markers survive reload and belong to this browser/PWA. Existing history forms
-a baseline, and legacy generic-activity flags are cleared during migration.
-**Needs attention** filters to waiting/failed chats or unread replies.
+A new assistant message sets the unread dot. Reading the live end clears it.
+Prompts, tool events and status changes never set it. Each browser or PWA
+keeps its own baseline across reloads. New hosts report the latest reply
+with the chat list and live events. On older hosts the client uses cached and
+live messages, so a reply missed while disconnected may appear only on open.
+**Needs attention** shows waiting or failed chats and unread replies.
+
+The sidebar does not load native transcripts. Opening a chat loads its
+history and the selected provider's catalog. Typing a slash opens the
+command list. Sending on a live subscription reuses that subscription.
 
 Open a chat's **Chat options** button in its header and choose **Archive chat**,
 then confirm. Archiving hides it on all devices and stops that agent, keeping
@@ -461,7 +464,7 @@ this browser/PWA. They do not change another person's client or an agent's safet
 policy:
 
 - **Show unread reply indicators** enables the green unread-assistant-reply dot.
-  Disabling it also disables background history scans used solely for that marker.
+  The indicator uses message metadata and live events.
   Running, waiting, failed and unloaded status indicators continue to work.
 - **Recent activity first** sorts chat families by their latest activity. Turn it
   off for alphabetical ordering while keeping parent/child relationships.

@@ -112,6 +112,7 @@ test("a transient failure backs off 30 s, 2 min, 10 min, then holds the queue", 
       const [m] = t.pending();
       assert.equal(m.reason, "failed");
       assert.deepEqual(m.retry, { attempt: i + 1, of: 3 });
+      assert.equal(t.store.getPending(m.id)?.attemptStart, Date.now());
       assert.equal(m.notBefore, new Date(Date.now() + delay).toISOString());
       assert.equal(t.agents.withStatus(t.store.getAgent(t.id)!).pending?.held?.retryAt, m.notBefore);
       t.wait(delay - SEC);

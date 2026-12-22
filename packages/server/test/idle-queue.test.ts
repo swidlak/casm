@@ -10,9 +10,11 @@ import { AgentManager } from "../src/agents.ts";
 import { startServer } from "../src/server.ts";
 import type { Provider } from "../src/providers/types.ts";
 
+const attemptStart = Date.parse("2026-01-02T03:04:05.300Z");
+const at = new Date(attemptStart - 300).toISOString();
 const answered: Item[] = [
-  { id: "u", kind: "user", text: "prompt" },
-  { id: "a", kind: "assistant", text: "done" },
+  { id: "u", kind: "user", text: "prompt", at },
+  { id: "a", kind: "assistant", text: "done", at },
 ];
 
 function fixture(t: TestContext, providerId: Provider["id"] = "codex") {
@@ -39,7 +41,7 @@ function fixture(t: TestContext, providerId: Provider["id"] = "codex") {
     return a.id;
   };
   const failed = (agentId: string, text = "prompt", notBefore: string | null = null) =>
-    store.addPending({ agentId, text, reason: "failed", notBefore, note: "test" });
+    store.addPending({ agentId, text, reason: "failed", notBefore, note: "test", attemptStart });
   const queue = (agentId: string, text: string) =>
     store.addPending({ agentId, text, reason: "queued", notBefore: null, note: null });
   const cleanup = () => {
@@ -102,7 +104,7 @@ for (const method of ["agent.retryPending", "agent.steerPending"] as const) {
     await assert.rejects(client.call(method, { id, messageId: m.id }), /Nothing sent/);
     assert.deepEqual(f.sent, []);
     assert.deepEqual(f.store.getPending(m.id), m);
-    f.replies.set("old", () => [answered[0], { ...answered[1], at: "2020-01-01T00:00:00Z" }]);
+    f.replies.set("old", () => answered.map(item => ({ ...item, at: "2020-01-01T00:00:00Z" })));
     await client.call(method, { id, messageId: m.id });
     await assert.rejects(client.call(method, { id, messageId: m.id }), /no such pending/);
     assert.deepEqual(f.sent, ["prompt"]);
@@ -142,6 +144,65 @@ test("a failed check with a backlog does not start a provider on every sweep", a
   assert.deepEqual(f.sent, []);
   assert.equal(f.store.listPending(id).length, 2);
 });
+
+test("consecutive steers share a reply timestamped before the failure was saved", async t => {
+  const f = fixture(t);
+  const id = f.create("steers");
+  const m = f.failed(id);
+  assert.ok(Date.parse(m.createdAt) > attemptStart);
+  f.replies.set("steers", () => [answered[0], { kind: "user", id: "b", text: "also", at }, answered[1]]);
+  const manager = f.manager();
+  await manager.dropAnsweredFailed();
+  await assert.rejects(manager.retryPending(id, m.id), /already answered/);
+  assert.equal(f.store.getPending(m.id), undefined);
+  assert.deepEqual(f.sent, []);
+});
+
+test("archived retries stay asleep until restore, then check before sending", async t => {
+  const f = fixture(t);
+  const id = f.create("archived");
+  const row = f.failed(id, "prompt", new Date(0).toISOString());
+  f.store.updateAgent(id, { archived: true });
+  f.replies.set("archived", () => answered);
+  const manager = f.manager();
+  await manager.dropAnsweredFailed();
+  manager.runDuePending();
+  assert.deepEqual(f.reads, []);
+  f.store.updateAgent(id, { archived: false });
+  manager.runDuePending();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.reads, ["archived"]);
+  assert.equal(f.store.getPending(row.id), undefined);
+  assert.deepEqual(f.sent, []);
+});
+
+for (const reason of ["offline", "undated", "legacy"] as const) {
+  test("a timed retry stays held on " + reason + " evidence, without polling", async t => {
+    const f = fixture(t);
+    const id = f.create("unknown");
+    const notBefore = new Date(0).toISOString();
+    const m = reason === "legacy"
+      ? f.store.addPending({ agentId: id, text: "prompt", reason: "failed", notBefore, note: null })
+      : f.failed(id, "prompt", notBefore);
+    f.replies.set("unknown", () => {
+      if (reason === "offline") throw new Error("offline");
+      if (reason === "legacy") return answered;
+      return answered.map(item => ({ ...item, at: undefined }));
+    });
+    const manager = f.manager();
+    await manager.dropAnsweredFailed();
+    manager.runDuePending();
+    manager.runDuePending();
+    assert.deepEqual(f.reads, ["unknown"]);
+    const held = f.store.getPending(m.id)!;
+    assert.equal(held.notBefore, null);
+    assert.match(held.note!, /Nothing sent/);
+    assert.deepEqual(f.sent, []);
+    manager.editPending(id, m.id, "updated");
+    await manager.retryPending(id, m.id);
+    assert.deepEqual(f.sent, ["updated"]);
+  });
+}
 
 test("a stale verification never removes an edit or resurrects a cancellation", async t => {
   const f = fixture(t);

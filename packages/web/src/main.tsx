@@ -982,7 +982,11 @@ function App() {
         await refreshPending(s.host, agentId).catch(() => {});
       }
       target.outbox = target.outbox?.filter((o) => o.id !== messageId);
-      await load(s.host, agentId);
+      // Live subscriptions already deliver the sent item and reply. A failed
+      // refresh must never restore a draft after a successful send.
+      if (!target.loaded && selected.current?.id === agentId && selected.current.host === s.host)
+        await load(s.host, agentId).catch(failed);
+      redraw();
     } catch (e) {
       target.inFlight?.delete(messageId);
       settle(undefined);

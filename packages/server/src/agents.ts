@@ -339,7 +339,7 @@ export class AgentManager {
     this.retryTimers.delete(id);
     if (this.stopped) return;
     const m = this.store.listPending(id)[0];
-    if (m?.reason !== "failed" || !m.notBefore) return;
+    if (m?.reason !== "failed" || !m.notBefore || this.deferredChecks.has(m.id)) return;
     const t = setTimeout(() => {
       this.retryTimers.delete(id);
       this.runNext(id);
@@ -905,7 +905,7 @@ export class AgentManager {
       if (existing) return existing.pendingId;
       // Each attempt uses a fresh native item id; retries retain their pending id.
       const { keep, ...p } = prompt;
-      const pendingId = this.store.addPending({ agentId: id, ...p, id: keep?.id, ...kept(prompt), front: true }).id;
+      const pendingId = this.store.addPending({ agentId: id, ...p, id: keep?.id, ...kept(prompt), attemptStart: l.turnStartedAt || undefined, front: true }).id;
       l.retained.set(key, { prompt, pendingId });
       return pendingId;
     });
@@ -1232,7 +1232,7 @@ export class AgentManager {
     if (check) {
       // The periodic queue sweep never polls a held failure. Check just
       // once when there is real work waiting. Read errors leave it held.
-      if (!check.attempted && queue.some(row => row.reason !== "failed" || row.notBefore)) {
+      if (this.failedChecked && !check.attempted && queue.some(row => row.reason !== "failed" || row.notBefore)) {
         void this.checkBeforeResend(id, m.id, true).catch(() => {});
       }
       return;
@@ -1276,24 +1276,42 @@ export class AgentManager {
     agentId: string; sessionId: string; checking?: boolean; attempted?: boolean;
   }>();
 
-  private answered(m: PendingRow, items: Item[]) {
-    const asked = items.findLastIndex(i => i.kind === "user" && i.text === m.text);
-    if (asked === -1) return false;
+  private answerState(m: PendingRow, items: Item[]): "answered" | "unanswered" | "uncertain" {
+    // createdAt is when the failure was saved, possibly well after a reply.
+    // Codex can timestamp the whole turn at its start, rounded to seconds.
+    const start = m.attemptStart;
+    const end = Date.parse(m.createdAt);
+    const asked = items.findLastIndex(i => {
+      if (i.kind !== "user" || i.text !== m.text) return false;
+      const at = Date.parse(i.at ?? "");
+      return !(at > end + 1000 || (start !== undefined && at < start - 1000));
+    });
+    if (asked === -1) return "unanswered";
+    let adjacent = true;
     for (let i = asked + 1; i < items.length; i++) {
       const item = items[i];
-      if (item.kind === "user") break;
+      if (item.kind === "user") {
+        if (adjacent) continue; // consecutive steers can share one reply
+        break;
+      }
+      adjacent = false;
       if (item.kind !== "assistant" || !item.text.trim()) continue;
-      // Do not mistake an older, identical request for this failure.
-      if (Date.parse(item.at ?? "") < Date.parse(m.createdAt)) continue;
-      return true;
+      const at = Date.parse(items[asked].at ?? "");
+      const reply = Date.parse(item.at ?? "");
+      if (start !== undefined && reply < start - 1000) continue;
+      // Do not discard an old failure or repeat a possibly answered message
+      // when a legacy row or undated transcript cannot distinguish the two.
+      if (start === undefined || !Number.isFinite(at)) return "uncertain";
+      return "answered";
     }
-    return false;
+    return "unanswered";
   }
 
   private sameFailure(m: PendingRow) {
     const now = this.store.getPending(m.id);
     return now?.agentId === m.agentId && now.reason === "failed" && now.createdAt === m.createdAt
-      && now.text === m.text && now.notBefore === m.notBefore && now.attempts === m.attempts;
+      && now.text === m.text && now.notBefore === m.notBefore && now.attempts === m.attempts
+      && now.attemptStart === m.attemptStart;
   }
 
   private async checkBeforeResend(id: string, messageId: string, background = false) {
@@ -1303,23 +1321,41 @@ export class AgentManager {
     const m = this.store.getPending(messageId);
     if (!m || m.agentId !== id || m.reason !== "failed") return;
     const a = this.agent(id);
+    if (a.archivedAt) throw new RpcError(1003, "agent is archived");
     const past = a.nativeSessionId === check.sessionId ? undefined
       : this.store.pastSessions(id).find(s => s.nativeSessionId === check.sessionId);
     check.attempted = check.checking = true;
-    let items: Item[];
+    let items: Item[] | undefined;
     try {
       items = await this.sessionHistory(a, check.sessionId, past?.context);
     } catch {
-      throw new RpcError(1003, "could not check the original session. Nothing sent. Retry when history is available or edit the pending message.");
+      // An unavailable reader cannot establish whether a retry is safe.
     } finally {
       check.checking = false;
     }
     if (this.stopped || this.deferredChecks.get(messageId) !== check || !this.sameFailure(m) ||
-        this.agent(id).nativeSessionId !== a.nativeSessionId) {
+        this.agent(id).nativeSessionId !== a.nativeSessionId || this.agent(id).archivedAt) {
+      check.attempted = false;
       throw new RpcError(1001, "message or session changed during retry check");
     }
+    const state = items && this.answerState(m, items);
+    if (!state || state === "uncertain") {
+      const note = state ? "A matching reply has no reliable turn time. Nothing sent. Review the conversation and edit or cancel the pending message."
+        : "Could not check the original session. Nothing sent. Retry when history is available or edit the pending message.";
+      if (m.notBefore) {
+        this.store.holdFailed(messageId, note);
+        this.changed(id);
+      }
+      throw new RpcError(1003, note);
+    }
     this.deferredChecks.delete(messageId);
-    if (!this.answered(m, items)) return;
+    if (state === "unanswered") {
+      if (background && m.notBefore) {
+        this.armRetry(id);
+        this.runNext(id);
+      }
+      return;
+    }
     this.store.removePending(messageId);
     this.changed(id);
     this.runNext(id);
@@ -1333,22 +1369,19 @@ export class AgentManager {
       for (const m of this.store.listPending()) {
         if (m.reason !== "failed") continue;
         const a = this.store.getAgent(m.agentId);
-        if (!m.notBefore && a && a.provider === "codex") {
-          const past = this.store.pastSessions(a.id).find(s => s.endedAt >= m.createdAt);
-          const sessionId = past?.nativeSessionId ?? a.nativeSessionId;
-          if (sessionId) this.deferredChecks.set(m.id, { agentId: a.id, sessionId });
-          continue;
-        }
+        if (!a) continue;
+        const past = this.store.pastSessions(a.id).find(s => s.endedAt >= m.createdAt);
+        const sessionId = past?.nativeSessionId ?? a.nativeSessionId;
+        if (!sessionId) continue;
+        this.deferredChecks.set(m.id, { agentId: a.id, sessionId });
+        if (a.archivedAt || (!m.notBefore && a.provider === "codex")) continue;
         immediate.push(m);
       }
-      // Register deferred checks before the first await. Scheduled retries
-      // retain their startup check and cannot run until it completes.
+      // Register all checks before the first await. Scheduled retries must
+      // never race their own history check, including after a restore.
       for (const m of immediate) {
-        const items = await this.currentHistory(m.agentId).then(h => h.slice(-50), () => []);
-        if (!this.stopped && this.sameFailure(m) && this.answered(m, items)) {
-          this.store.removePending(m.id);
-          this.changed(m.agentId);
-        }
+        if (this.stopped) break;
+        await this.checkBeforeResend(m.agentId, m.id, true).catch(() => {});
       }
     } finally {
       this.failedChecked = true;
