@@ -75,6 +75,7 @@ test("recent and attention previews show the ancestors of matching conversations
         for (const [i, agent] of agents.entries()) {
           agent.createdAt = new Date(Date.UTC(2026, 11, recentDays[i])).toISOString();
           agent.updatedAt = agent.createdAt;
+          agent.activity = { messageAt: Date.parse(agent.createdAt), replyAt: Date.parse(agent.createdAt) };
           times.set(agent.id, agent.createdAt);
         }
         agents[1].parent = { serverId, agentId: agents[0].id };

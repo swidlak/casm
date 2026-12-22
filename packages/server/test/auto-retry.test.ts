@@ -13,7 +13,7 @@ const T0 = Date.parse("2026-10-18T20:00:00Z");
 const SEC = 1000;
 const MIN = 60 * SEC;
 
-function setup() {
+function setup(pendingSteer?: Promise<void>) {
   mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: T0 });
   const dir = mkdtempSync(join(tmpdir(), "casm-retry-"));
   const store = new Store(join(dir, "db"));
@@ -25,14 +25,14 @@ function setup() {
     id: "codex",
     open(opts) {
       sessions.push(opts);
-      return { send(text, id) { sent.push({ text, id }); }, shell() {}, async interrupt() {}, async close() {} };
+      return { send(text, id) { sent.push({ text, id }); if (text === "steer") return pendingSteer; }, shell() {}, async interrupt() {}, async close() {} };
     },
     async history() { return []; }, async usage() { return null; },
     async commands() { return []; }, async catalog() { return { models: [], modes: [] }; },
   };
   const manager = () => new AgentManager(store, new Map([["codex", provider]]), () => {});
   const t = {
-    store, sent, id: agent.id, agents: manager(),
+    store, sent, sessions, id: agent.id, agents: manager(),
     restart: async () => {
       await t.agents.shutdown();
       t.agents = manager();
@@ -102,6 +102,52 @@ test("a turn cut short by a server stop is retried right after startup, under th
   }
 });
 
+test("a late steer failure retains its original turn and native ID across restart", async () => {
+  const gate = Promise.withResolvers<void>();
+  const t = setup(gate.promise);
+  try {
+    t.agents.send(t.id, { text: "first" });
+    t.agents.send(t.id, { text: "steer" }, "steer");
+    const itemId = t.sent[1].id;
+    const session = t.sessions[0];
+    session.emit({ type: "userMessageId", itemId, nativeId: "native" });
+    t.finish();
+    t.wait(10 * SEC);
+    session.emit({ type: "turnStarted" });
+    session.emit({ type: "sendFailed", itemId, error: "rejected" });
+    gate.resolve();
+    await gate.promise;
+    t.finish();
+    await t.restart();
+    const [row] = t.store.listPending(t.id);
+    assert.equal(row.attemptStart, T0);
+    assert.equal(row.attemptItemId, "native");
+    assert.equal(t.sent.length, 2);
+  } finally {
+    gate.resolve();
+    await t.done();
+  }
+});
+
+test("a failed steer during shell uses the shell start across restart", async () => {
+  const t = setup();
+  try {
+    t.agents.send(t.id, { text: "first" });
+    t.finish();
+    t.wait(15 * SEC);
+    t.agents.shell(t.id, "test");
+    t.wait(5 * SEC);
+    t.agents.send(t.id, { text: "steer" }, "steer");
+    t.sessions[0].emit({ type: "sendFailed", itemId: t.sent[1].id, error: "rejected" });
+    t.finish();
+    await t.restart();
+    assert.equal(t.store.listPending(t.id)[0].attemptStart, T0 + 15 * SEC);
+    assert.equal(t.sent.length, 2);
+  } finally {
+    await t.done();
+  }
+});
+
 test("a transient failure backs off 30 s, 2 min, 10 min, then holds the queue", async () => {
   const t = setup();
   try {
@@ -112,6 +158,7 @@ test("a transient failure backs off 30 s, 2 min, 10 min, then holds the queue", 
       const [m] = t.pending();
       assert.equal(m.reason, "failed");
       assert.deepEqual(m.retry, { attempt: i + 1, of: 3 });
+      assert.equal(t.store.getPending(m.id)?.attemptStart, Date.now());
       assert.equal(m.notBefore, new Date(Date.now() + delay).toISOString());
       assert.equal(t.agents.withStatus(t.store.getAgent(t.id)!).pending?.held?.retryAt, m.notBefore);
       t.wait(delay - SEC);
